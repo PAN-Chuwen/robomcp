@@ -302,7 +302,7 @@ export function paretoFront(points: CostPoint[]): Set<string> {
 }
 
 /** For a dominated point, the cheapest point that dominates it (what to run instead). */
-export function dominatedBy(points: CostPoint[], id: string): CostPoint | null {
+export function dominatedBy<P extends CostPoint>(points: P[], id: string): P | null {
   const p = points.find((x) => x.id === id);
   if (!p) return null;
   const better = points.filter((q) => q.id !== p.id && q.x <= p.x && q.rate >= p.rate && (q.x < p.x || q.rate > p.rate));
@@ -344,10 +344,62 @@ export function costChart(points: CostPoint[], width = 640, height = 320, pad = 
   };
 }
 
-/** Compact token count: 812, 6.1k, 63k. */
+/** Compact token count: 812, 6.1k, 63k (rounded). */
 export function formatTokens(v: number | null): string {
   if (v === null || !Number.isFinite(v)) return "—";
   if (v < 1000) return String(Math.round(v));
   if (v < 10_000) return `${(v / 1000).toFixed(1)}k`;
   return `${Math.round(v / 1000)}k`;
+}
+
+/**
+ * Short, distinct labels for a suite's experiments: the harness name, plus what sets a rerun apart when several
+ * experiments share a harness (the parts of the experiment name the other runs of that harness do not have, e.g.
+ * "bare · step 4"), falling back to the creation date.
+ */
+export function runLabels(rows: { id: string; name: string; harness: string; created_at: string }[]): Map<string, string> {
+  const out = new Map<string, string>();
+  const byHarness = new Map<string, typeof rows>();
+  for (const r of rows) byHarness.set(r.harness, [...(byHarness.get(r.harness) ?? []), r]);
+  for (const [harness, runs] of byHarness) {
+    if (runs.length === 1) {
+      out.set(runs[0].id, harness);
+      continue;
+    }
+    const parts = runs.map((r) => r.name.split(" · ").map((p) => p.trim()).filter(Boolean));
+    const common = parts[0].filter((p) => parts.every((ps) => ps.includes(p)));
+    const used = new Set<string>();
+    runs.forEach((r, i) => {
+      const extra = parts[i].filter((p) => !common.includes(p) && p !== harness).join(" · ");
+      let label = extra ? `${harness} · ${extra}` : `${harness} · ${r.created_at.slice(5, 10)}`;
+      if (used.has(label)) label = `${label} (${r.id.slice(0, 4)})`;
+      used.add(label);
+      out.set(r.id, label);
+    });
+  }
+  return out;
+}
+
+/**
+ * Label positions for chart points: right of the point (left near the right edge), pushed down in `gap` steps
+ * while they would overlap a label already placed nearby. Returns y and anchor per point, in input order.
+ */
+export function layoutLabels(
+  points: { cx: number; cy: number }[],
+  right: number,
+  { gap = 13, width = 130 } = {},
+): { x: number; y: number; anchor: "start" | "end" }[] {
+  const placed: { x0: number; x1: number; y: number }[] = [];
+  const order = points.map((p, i) => ({ p, i })).sort((a, b) => a.p.cy - b.p.cy || a.p.cx - b.p.cx);
+  const out: { x: number; y: number; anchor: "start" | "end" }[] = new Array(points.length);
+  for (const { p, i } of order) {
+    const anchor = p.cx + width > right ? "end" : "start";
+    const x = anchor === "start" ? p.cx + 9 : p.cx - 9;
+    const [x0, x1] = anchor === "start" ? [x, x + width] : [x - width, x];
+    let y = p.cy + 4;
+    while (placed.some((q) => q.x0 < x1 && x0 < q.x1 && Math.abs(q.y - y) < gap)) y += gap;
+    placed.push({ x0, x1, y });
+    out[i] = { x, y, anchor };
+  }
+  return out;
 }

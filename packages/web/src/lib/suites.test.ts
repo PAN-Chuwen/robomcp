@@ -10,9 +10,11 @@ import {
   groupBySuite,
   harnessRow,
   interestingSeed,
+  layoutLabels,
   niceTicks,
   paretoFront,
   perturbationChips,
+  runLabels,
   suiteFromSlug,
   suiteSlug,
   taskMatrix,
@@ -178,5 +180,25 @@ describe("reliability vs cost", () => {
     expect(c.frontPath.startsWith("M")).toBe(true);
     expect(c.frontPath.endsWith("H620.0")).toBe(true);
     expect(c.xTicks.at(-1)!.x).toBeCloseTo(620);
+  });
+});
+
+describe("run labels and label layout", () => {
+  it("names reruns of a harness by what sets them apart", () => {
+    const rows = [
+      { id: "a", name: "bare · delayed slip · step 4", harness: "bare", created_at: "2026-10-25T11:37:00Z" },
+      { id: "b", name: "bare · delayed slip · step 1", harness: "bare", created_at: "2026-10-25T11:14:00Z" },
+      { id: "c", name: "bare · delayed slip", harness: "bare", created_at: "2026-10-22T15:15:00Z" },
+      { id: "d", name: "plan · delayed slip", harness: "plan", created_at: "2026-10-22T15:15:00Z" },
+    ];
+    const l = runLabels(rows);
+    expect([l.get("a"), l.get("b"), l.get("c"), l.get("d")]).toEqual(["bare · step 4", "bare · step 1", "bare · 10-22", "plan"]);
+  });
+
+  it("stacks labels that would collide and flips them at the right edge", () => {
+    const pos = layoutLabels([{ cx: 100, cy: 50 }, { cx: 110, cy: 50 }, { cx: 590, cy: 200 }], 600);
+    expect(pos[0]).toEqual({ x: 109, y: 54, anchor: "start" });
+    expect(pos[1].y).toBe(67);
+    expect(pos[2]).toMatchObject({ x: 581, anchor: "end" });
   });
 });
