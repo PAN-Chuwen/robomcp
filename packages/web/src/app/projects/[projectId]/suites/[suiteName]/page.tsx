@@ -166,8 +166,8 @@ export default async function SuitePage({ params, searchParams }: PageProps<"/pr
             <span className="pane-note">most reliable first · cost is the mean over scored episodes</span>
           </h2>
           <div className="overflow-x-auto">
-            <div className="grid min-w-[980px] grid-cols-[minmax(13rem,1.2fr)_minmax(11rem,1fr)_7.5rem_minmax(8rem,0.7fr)_5rem_minmax(10rem,1fr)_4.5rem] items-center">
-              {["Harness", "", "Success · 95% CI", "Tokens / episode", "Tool calls", "Tool failure codes", ""].map((h, i) => (
+            <div className="grid min-w-[980px] grid-cols-[minmax(13rem,1.2fr)_minmax(11rem,1fr)_9rem_minmax(8rem,0.7fr)_5rem_minmax(10rem,1fr)_4.5rem] items-center">
+              {["Harness", "", "Success · CI", "Tokens / episode", "Tool calls", "Tool failure codes", ""].map((h, i) => (
                 <span key={i} className={`border-b border-line bg-subtle/60 px-3 py-2 ${i === 2 || i === 4 ? "text-right" : ""}`}>
                   {i === 1 ? <ForestAxis /> : <span className="eyebrow">{h}</span>}
                 </span>
