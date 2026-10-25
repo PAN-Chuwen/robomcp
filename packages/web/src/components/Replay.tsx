@@ -211,15 +211,17 @@ export function Replay({ run, poses }: { run: Run; poses: PoseTrack | null }) {
             ) : (
               <div className="px-2 pt-12 pb-2 sm:px-6">{topDown}</div>
             )}
-            <StepLabel step={step} index={current} count={steps.length} belief={bstep} scored={run.scored} />
-            <div className="absolute top-3 right-3 flex flex-col items-end gap-2">
+            <div className="max-sm:hidden">
+              <StepLabel step={step} index={current} count={steps.length} belief={bstep} scored={run.scored} />
+            </div>
+            <div className="absolute top-3 right-3 flex flex-col items-end gap-2 max-sm:top-2 max-sm:right-2 max-sm:flex-row max-sm:gap-1.5">
               {poses && problem === null && (
                 <Segmented
                   label="View"
                   value={mode}
                   options={[
                     { key: "3d", label: "3D" },
-                    { key: "2d", label: "Top-down" },
+                    { key: "2d", label: "Top-down", short: "2D" },
                   ]}
                   onChange={(m) => setMode(m as "3d" | "2d")}
                 />
@@ -243,6 +245,10 @@ export function Replay({ run, poses }: { run: Run; poses: PoseTrack | null }) {
               </p>
             )}
             {problem && <p className="absolute bottom-2 left-3 text-[11px] text-warn">3D view unavailable ({problem}); showing top-down.</p>}
+          </div>
+          {/* phones: the step label sits under the viewer instead of covering it */}
+          <div className="border-t border-line sm:hidden">
+            <StepLabel step={step} index={current} count={steps.length} belief={bstep} scored={run.scored} inline />
           </div>
 
           <Transport
@@ -299,38 +305,42 @@ export function Replay({ run, poses }: { run: Run; poses: PoseTrack | null }) {
 function Segmented({ label, value, options, onChange }: {
   label: string;
   value: string;
-  options: { key: string; label: string; title?: string }[];
+  options: { key: string; label: string; short?: string; title?: string }[];
   onChange: (key: string) => void;
 }) {
   return (
     <div role="radiogroup" aria-label={label} className="flex rounded-lg border border-line bg-panel/85 p-0.5 shadow-[var(--shadow)] backdrop-blur">
       {options.map((o) => (
         <button key={o.key} role="radio" aria-checked={value === o.key} title={o.title ?? o.label} onClick={() => onChange(o.key)}
-          className={`cursor-pointer rounded-md px-2 py-0.5 text-xs transition-colors ${
+          className={`cursor-pointer rounded-md px-2 py-0.5 text-xs transition-colors max-sm:px-1.5 max-sm:text-[11px] ${
             value === o.key ? "bg-fg text-panel" : "text-fg-2 hover:text-fg"
           }`}>
-          {o.label}
+          {o.short ? <><span className="max-sm:hidden">{o.label}</span><span className="sm:hidden">{o.short}</span></> : o.label}
         </button>
       ))}
     </div>
   );
 }
 
-function StepLabel({ step, index, count, belief, scored }: {
+function StepLabel({ step, index, count, belief, scored, inline = false }: {
   step: RunStep;
   index: number;
   count: number;
   belief: BeliefStep;
   scored: Run["scored"];
+  /** Under the viewer (phones) rather than floating over it. */
+  inline?: boolean;
 }) {
   const d = step.diff;
   return (
-    <div className="pointer-events-none absolute top-3 left-3 flex max-w-[calc(100%-13rem)] flex-col gap-1.5 max-sm:max-w-[calc(100%-1.5rem)] max-sm:top-auto max-sm:bottom-3">
-      <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-line bg-panel/90 px-2.5 py-1.5 shadow-[var(--shadow)] backdrop-blur">
+    <div className={inline
+      ? "flex flex-col gap-1.5 px-3 py-2"
+      : "pointer-events-none absolute top-3 left-3 flex max-w-[calc(100%-13rem)] flex-col gap-1.5"}>
+      <div className={`flex flex-wrap items-center gap-1.5 ${inline ? "" : "rounded-lg border border-line bg-panel/90 px-2.5 py-1.5 shadow-[var(--shadow)] backdrop-blur"}`}>
         <span className="font-mono text-[11px] text-muted tabular-nums">
           step {step.step} <span className="text-faint">/ {count - 1}</span>
         </span>
-        <span className="font-mono text-[12.5px] font-medium text-fg">
+        <span className="min-w-0 font-mono text-[12.5px] font-medium break-all text-fg">
           {step.tool}
           <span className="font-normal text-muted">({Object.keys(step.args).length ? json(step.args) : ""})</span>
         </span>
@@ -345,7 +355,7 @@ function StepLabel({ step, index, count, belief, scored }: {
         {scored?.after === step.step && <span className="chip">scored here</span>}
       </div>
       {belief.diverged > 0 && (
-        <div className="flex items-center gap-1.5 self-start rounded-lg border border-bad/50 bg-panel/90 px-2.5 py-1 text-xs text-fg shadow-[var(--shadow)] backdrop-blur">
+        <div className={`flex items-center gap-1.5 self-start text-xs text-fg ${inline ? "" : "rounded-lg border border-bad/50 bg-panel/90 px-2.5 py-1 shadow-[var(--shadow)] backdrop-blur"}`}>
           <span className="size-1.5 rounded-full bg-bad" />
           Belief ≠ truth: {belief.objects.filter((o) => o.diverged).map((o) => o.name).join(", ")}
           {belief.holding.differs && " · gripper"}

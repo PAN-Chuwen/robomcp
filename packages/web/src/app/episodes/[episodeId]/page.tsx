@@ -171,10 +171,10 @@ function Verdict({ status, success, error, scoredStep, divergences, revealed, ve
     <section className={`relative overflow-hidden rounded-xl border bg-panel px-5 py-4 ${tone}`}>
       <span aria-hidden className={`absolute inset-y-0 left-0 w-1 ${success ? "bg-good" : "bg-bad"}`} />
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-        <h2 className="flex items-center gap-2 text-[15px] font-semibold">
+        <h2 className="text-[15px] font-semibold">
           {success ? "Succeeded" : "Failed"}
           <span className="text-sm font-normal text-muted">
-            · scored from the environment&apos;s truth at step {scoredStep}, not from the agent&apos;s claim
+            {" "}· scored from the environment&apos;s truth at step {scoredStep}, not from the agent&apos;s claim
           </span>
         </h2>
       </div>
