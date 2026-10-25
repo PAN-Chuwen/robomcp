@@ -64,7 +64,8 @@ class EpisodeLog:
         self.path, self.steps = path, 0
         path.parent.mkdir(parents=True, exist_ok=True)
         sim.track_poses()
-        self._write({"kind": "episode", "scene": sim.scene, "slip": sim.slip, "slip_mode": sim.slip_mode,
+        self._write({"kind": "episode", "scene": sim.scene, "setup": sim.setup, "coworker_after": sim.coworker_after,
+                     "slip": sim.slip, "slip_mode": sim.slip_mode,
                      "perception": sim.perception.name, "perception_config": sim.perception.describe(),
                      "mujoco": mujoco.__version__,
                      "fingerprint": environment_fingerprint(), "pose_bodies": sim.pose_bodies,
@@ -149,7 +150,7 @@ async def look(camera: str = "overview") -> Image:
 @server.tool()
 @recorded
 async def pick(object_name: str) -> dict:
-    """Grasp an object from the table with a top-down grasp and lift it. Fails if already holding something."""
+    """Grasp an object (on the table or in the tray) with a top-down grasp and lift it. Fails if already holding something."""
     return _run(sim.pick, object_name)
 
 

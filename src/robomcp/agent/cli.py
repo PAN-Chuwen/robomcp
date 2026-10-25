@@ -28,7 +28,7 @@ async def _eval(modes: list[str], seeds: list[int], keys: list[str] | None, slip
                 row = {"mode": mode, "task": task.key, "kind": task.kind, "seed": seed, "slip": slip,
                        "slip_mode": slip_mode}
                 try:
-                    harness.scene = task.scene
+                    harness.scene, harness.scenario = task.scene, task.scenario
                     res = await harness.run(task.goal, seed=seed)
                     u = harness.llm.usage
                     row.update(success=task.check(res.truth_before, res.truth_after), error=None,

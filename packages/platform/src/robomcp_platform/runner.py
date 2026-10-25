@@ -136,7 +136,8 @@ class HarnessRunner:
                               perception={"mode": pert.get("perception", "oracle"),
                                           "depth_noise_m": float(pert.get("depth_noise_m", 0.0)),
                                           "extrinsic": tuple(pert.get("extrinsic", (0.0, 0.0, 0.0, 0.0)))},
-                              llm=self._llm(cfg), trace_dir=Path(tmp), scene=task.scene, config=cfg)
+                              llm=self._llm(cfg), trace_dir=Path(tmp), scene=task.scene, config=cfg,
+                              scenario=task.scenario)
             res = asyncio.run(harness.run(goal, seed=spec.seed))
             log = [json.loads(line) for line in Path(res.episode_log).read_text().splitlines()]
             prefix = f"{spec.org_id}/{spec.project_id}/{spec.experiment_id}/{spec.episode_id}/attempt-{spec.attempt}"
@@ -144,7 +145,8 @@ class HarnessRunner:
             log_uri = self.store.put(f"{prefix}/{Path(res.episode_log).name}", Path(res.episode_log))
         u = harness.llm.usage
         metrics = {
-            "tool_calls": res.tool_calls, "verifier_rounds": res.verifier_rounds, "model_calls": u.calls,
+            "tool_calls": res.tool_calls, "verifier_rounds": res.verifier_rounds, "think_calls": res.think_calls,
+            "model_calls": u.calls,
             "prompt_tokens": u.prompt, "cache_hit_tokens": u.cache_hit, "seconds": res.seconds,
             **env_metrics(log), "model": harness.llm.model, "fingerprint": log[0].get("fingerprint"),
         }

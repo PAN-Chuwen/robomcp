@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import random
 import time
@@ -21,6 +22,10 @@ ARM_JOINTS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wris
 GRIPPER_OPEN = 1.2
 GRIPPER_CLOSED = -0.17
 GRIPPER_RELEASE = 0.3  # partial opening used to let go of a placed object
+# Jaw opening is close to linear in the joint: 4 mm at GRIPPER_CLOSED, 39 mm at 0.3, 100 mm at 1.2
+# (scripts/probe_gripper.py). Pre-grasp opening = object width + this margin: fully open, the jaws hit the
+# walls of the tote (6/6 picks out of the tote blocked) and neighbouring items.
+GRASP_MARGIN_M = 0.016
 # Closing on a 24 mm cube stalls the jaw near +0.08 rad; on nothing it reaches GRIPPER_CLOSED (scripts/probe_gripper.py).
 GRIPPER_HOLDING_MIN = GRIPPER_CLOSED + 0.1
 HOME_Q = np.array([0.0, -1.2, 1.1, 1.3, 0.0])
@@ -55,7 +60,7 @@ class ObjectState:
 class SkillError(RuntimeError):
     """A skill could not be executed. `code` names the cause for harnesses and evals:
 
-    unknown_object, not_detected, already_in_tray, already_holding, not_holding, grasp_missed,
+    unknown_object, not_detected, already_holding, not_holding, grasp_missed,
     tray_full, unreachable (no IK solution within IK_MAX_RESIDUAL_M), blocked (the arm stalled).
     """
 
@@ -101,6 +106,13 @@ class TabletopSim:
         # "delayed": it rolls off after the skill has returned, so the returned scene is stale.
         self.slip_mode = os.environ.get("ROBOMCP_SLIP_MODE", "immediate")
         self._pending_bounce: str | None = None
+        # Scenario (per task): items already in the tray at reset (`setup.in_tray`), and a co-worker who takes
+        # the first packed item back out of the tray after the n-th placement (0 = nobody). Unlike slip this is
+        # an explicit, labelled disturbance: people do take things out of totes.
+        self.setup: dict = json.loads(os.environ.get("ROBOMCP_SETUP") or "{}")
+        self.coworker_after = int(os.environ.get("ROBOMCP_COWORKER_AFTER", "0") or 0)
+        self._packed: list[str] = []
+        self._pending_coworker: str | None = None
         extrinsic = os.environ.get("ROBOMCP_EXTRINSIC")
         self.perception: Perception = make_perception(
             os.environ.get("ROBOMCP_PERCEPTION", "oracle"), float(os.environ.get("ROBOMCP_DEPTH_NOISE_M", "0") or 0),
@@ -128,6 +140,7 @@ class TabletopSim:
         """Layout: object → (x, y) or (x, y, yaw); unlisted objects keep their model positions."""
         self._rng = random.Random(seed)
         self._pending_bounce = None
+        self._packed, self._pending_coworker = [], None
         self._touch_ok = None
         self._seen.clear()
         self.perception.reset(seed)
@@ -141,6 +154,12 @@ class TabletopSim:
             x, y, yaw = (*pose, 0.0)[:3]
             adr = self.model.joint(self.model.body(name).jntadr[0]).qposadr[0]
             self.data.qpos[adr : adr + 7] = [x, y, self.half_height(name), np.cos(yaw / 2), 0, 0, np.sin(yaw / 2)]
+        for i, name in enumerate(self.setup.get("in_tray", [])):
+            tray = self.model.body(TRAY_NAME).pos
+            fx, fy = TRAY_SLOTS[i % len(TRAY_SLOTS)]
+            adr = self.model.joint(self.model.body(name).jntadr[0]).qposadr[0]
+            self.data.qpos[adr : adr + 7] = [tray[0] + fx * self.tray_half, tray[1] + fy * self.tray_half,
+                                              self.tray_floor_z + self.half_height(name), 1, 0, 0, 0]
         mujoco.mj_forward(self.model, self.data)
         self.frames.clear()
         if self._pose_frames is not None:
@@ -154,6 +173,14 @@ class TabletopSim:
         in_tray = bool(inside and p[2] < self.tray_floor_z + resting_z + 0.02)
         x, y, z = (round(float(v), 4) for v in p)
         return ObjectState(name, (x, y, z), in_tray, bool(p[2] > resting_z + 0.018 and not in_tray))
+
+    def pre_grasp_opening(self, name: str) -> float:
+        """Gripper joint angle that opens the jaws to the object's widest horizontal extent plus a margin."""
+        g = int(np.flatnonzero(self.model.geom_bodyid == self.model.body(name).id)[0])
+        size, kind = self.model.geom_size[g], int(self.model.geom_type[g])
+        width = 2 * float(max(size[0], size[1]) if kind == mujoco.mjtGeom.mjGEOM_BOX.value else size[0])
+        q = GRIPPER_CLOSED + (width + GRASP_MARGIN_M - 0.004) / 0.096 * (GRIPPER_OPEN - GRIPPER_CLOSED)
+        return float(np.clip(q, GRIPPER_RELEASE, GRIPPER_OPEN))
 
     def half_height(self, name: str) -> float:
         """Resting height of an object's centre above its support, from its geometry (box, cylinder, sphere)."""
@@ -383,13 +410,11 @@ class TabletopSim:
 
     def pick(self, name: str) -> bool:
         state = self.perceived_state(name)
-        if state.in_tray:
-            raise SkillError(f"{name} is already in the tray", "already_in_tray")
         if self.gripper_holding():
             raise SkillError("gripper is already holding an object; place it first", "already_holding")
         x, y, z = state.position
         self._touch_ok = name
-        self.set_gripper(True)
+        self.set_gripper(True, opening=self.pre_grasp_opening(name))
         self.move_to(x, y, z + APPROACH_HEIGHT)
         self.move_to(x, y, z + 0.002, duration=0.8)
         self.set_gripper(False)
@@ -431,20 +456,28 @@ class TabletopSim:
                 self._bounce_out(held)
 
     def settle_pending(self) -> None:
-        """Apply a delayed silent failure before the next observation or action."""
+        """Apply a delayed silent failure or the co-worker's move before the next observation or action."""
         if self._pending_bounce:
             name, self._pending_bounce = self._pending_bounce, None
             self._bounce_out(name)
+        if self._pending_coworker:
+            name, self._pending_coworker = self._pending_coworker, None
+            if self.object_state(name).in_tray:
+                self._bounce_out(name)
+                self._events["coworker_moved"] = name
 
     def _bounce_out(self, name: str) -> None:
         """Silent failure: move the just-placed object off the tray; the caller is not told."""
         tray = self.data.xpos[self.model.body(TRAY_NAME).id]
         adr = self.model.joint(self.model.body(name).jntadr[0]).qposadr[0]
         others = [self.object_state(n).position for n in self.objects if n != name]
+        # 7 cm past the tray centre: just outside the 8 cm tray, as before (old episodes replay the same); for a
+        # wider tote, 3 cm past its wall (at its centre + 7 cm the 14 cm tote's wall is where the item landed).
+        x = tray[0] + max(0.07, self.tray_half + 0.03)
         y = tray[1] - 0.02
-        while any(np.hypot(tray[0] + 0.07 - p[0], y - p[1]) < 0.03 for p in others):
+        while any(np.hypot(x - p[0], y - p[1]) < 0.03 for p in others):
             y -= 0.035
-        self.data.qpos[adr : adr + 7] = [tray[0] + 0.07, y, 0.012, 1, 0, 0, 0]
+        self.data.qpos[adr : adr + 7] = [x, y, self.half_height(name), 1, 0, 0, 0]
         self.data.qvel[self.model.joint(self.model.body(name).jntadr[0]).dofadr[0] : ][:6] = 0
         mujoco.mj_forward(self.model, self.data)
         self._settle(60)
@@ -462,7 +495,12 @@ class TabletopSim:
         best = int(np.argmax(clearance))
         if clearance[best] < 0.03:
             raise SkillError("tray is full", "tray_full")
+        held = self.held_object()
         self.place(*slots[best], support_z=self.tray_floor_z)
+        if held and self.object_state(held).in_tray:
+            self._packed.append(held)
+            if self.coworker_after and len(self._packed) == self.coworker_after:
+                self._pending_coworker = self._packed[0]
 
     # ------------------------------------------------------------ pose track
 

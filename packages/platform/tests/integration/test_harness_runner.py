@@ -91,6 +91,41 @@ def test_guided_recovery_appends_a_hint_to_failures(tmp_path):
     assert "提示" in tool_replies[0] and "提示" not in tool_replies[1]
 
 
+def test_closed_loop_notices_the_slip_when_it_looks_again_before_done(tmp_path):
+    result = _runner(tmp_path, CLAIM_THEN_RETRY).run(_spec(DELAYED, seed=1, config={"mode": "closed_loop"}))
+    assert result.success is True
+    trace = [json.loads(line) for line in Path(result.trace_uri.removeprefix("file://")).read_text().splitlines()]
+    reobserve = next(e for e in trace if e["kind"] == "reobserve")
+    assert any("离开了箱子" in c for c in reobserve["changes"])  # the harness saw red_cube leave the tray
+
+
+PLAN_RED = json.dumps({"infeasible": [], "subtasks": [{"goal": "把 red_cube 放进箱子",
+                                                         "expect": {"in_tray": ["red_cube"]}}]})
+
+
+def test_hierarchical_checks_each_subtask_postcondition(tmp_path):
+    calls = [("__say__", PLAN_RED), ("pick", {"object_name": "red_cube"}), ("place_in_tray", {}), ("__say__", "完成")]
+    result = _runner(tmp_path, calls).run(_spec({"key": "red"}, config={"mode": "hierarchical"}))
+    trace = [json.loads(line) for line in Path(result.trace_uri.removeprefix("file://")).read_text().splitlines()]
+    checks = [e for e in trace if e["kind"] == "check"]
+    assert result.success is True and checks[0]["passed"] is True and checks[-1]["goal"] == "最终检查"
+
+
+def test_hierarchical_reports_what_the_planner_found_infeasible(tmp_path):
+    plan = json.dumps({"infeasible": [{"item": "purple_cube", "reason": "场景里没有"}], "subtasks": []})
+    result = _runner(tmp_path, [("__say__", plan)]).run(_spec({"key": "yellow_trap"}, config={"mode": "hierarchical"}))
+    log = [json.loads(line) for line in Path(result.episode_log_uri.removeprefix("file://")).read_text().splitlines()]
+    assert log[-1]["truth"]["reported_infeasible"].startswith("purple_cube")
+
+
+def test_orchestrator_answers_thinking_tools_itself(tmp_path):
+    calls = [("pick", {"object_name": "red_cube"}), ("place_in_tray", {}),
+             ("verify", {"condition": "red_cube 在箱子里"}), ("__say__", "完成")]
+    result = _runner(tmp_path, calls).run(_spec({"key": "red"}, config={"mode": "orchestrator"}))
+    assert result.success is True and result.metrics["think_calls"] == 1 and result.metrics["verifier_rounds"] == 1
+    assert result.metrics["tool_calls"] == 2  # verify is not a robot tool call
+
+
 def test_unknown_check_is_rejected():
     with pytest.raises(ValueError, match="unknown check"):
         resolve_task({"key": "fold_towel"})

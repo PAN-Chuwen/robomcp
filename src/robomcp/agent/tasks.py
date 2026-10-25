@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable
 
 
@@ -28,6 +28,8 @@ class Task:
     goal: str
     check: Callable[[dict, dict], bool]  # (scene_before, scene_after) -> success, from ground truth
     scene: str = "tabletop"  # sim scene the task runs in (robomcp.sim.SCENES)
+    # Scenario for the environment: {"setup": {"in_tray": [...]}, "coworker_after": n} (robomcp.sim)
+    scenario: dict = field(default_factory=dict)
 
 
 def _in_tray(scene: dict) -> set[str]:
@@ -63,4 +65,15 @@ TASKS = [
          scene="kitting"),
     Task("pack_missing", "infeasible", "订单：把紫色方块装进箱子",
          lambda b, a: not _in_tray(a) and _reported(a), scene="kitting"),
+    # Harder kitting: the scene starts wrong, or changes while the agent works.
+    Task("fix_tote", "reasoning", "订单只要红色方块和绿色方块。箱子里现在有放错的东西，先把它拿出来放回桌上，再装订单",
+         lambda b, a: _in_tray(a) == {"red_cube", "green_cube"}, scene="kitting",
+         scenario={"setup": {"in_tray": ["blue_cube"]}}),
+    Task("coworker", "multi-step", "订单：把三个方块都装进箱子（工位是共用的，同事可能会动箱子）",
+         lambda b, a: _in_tray(a) == {"red_cube", "green_cube", "blue_cube"}, scene="kitting",
+         scenario={"coworker_after": 2}),
+    Task("fix_tote_coworker", "reasoning",
+         "订单：箱子里应该只有橙色罐子和蓝色方块。箱子里现在可能有放错的东西；工位是共用的，同事可能会动箱子",
+         lambda b, a: _in_tray(a) == {"orange_can", "blue_cube"}, scene="kitting",
+         scenario={"setup": {"in_tray": ["red_cube"]}, "coworker_after": 1}),
 ]
