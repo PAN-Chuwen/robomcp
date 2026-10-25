@@ -1,4 +1,4 @@
-// Walk projects → project → comparison → experiment → episode and save full-page screenshots at desktop and
+// Walk projects → project → suite → race → comparison → experiment → episode and save full-page screenshots at desktop and
 // phone width, in dark and light.
 //
 //   WEB_URL=http://localhost:3000 OUT_DIR=/tmp/shots PROJECT=harness-eval npm run screenshots
@@ -6,7 +6,7 @@
 // Signs in through the real form with ROBOMCP_API_KEY / ROBOMCP_KEY_FILE when the app asks for it; with
 // ROBOMCP_DEV_API_KEY set on the dev server no sign-in is needed. Uses an installed Chrome (CHROME_PATH, default:
 // macOS Google Chrome) through playwright-core, so no browser download is needed. The key is never printed.
-// ONLY=episode,compare limits the captured pages.
+// ONLY=episode,compare limits the captured pages; SUITE=kitting picks the suite (default: the first listed).
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
@@ -46,6 +46,12 @@ try {
   await page.waitForURL(/\/projects\//);
   await page.waitForLoadState("networkidle");
   urls.project = page.url();
+  const suiteLinks = page.locator(`main a[href*="/suites/${process.env.SUITE ? encodeURIComponent(process.env.SUITE) : ""}"]`);
+  if (await suiteLinks.count()) {
+    const href = await suiteLinks.first().evaluate((a) => a.href);
+    urls.suite = href.replace(/\/race.*$/, "").replace(/\?.*$/, "");
+    urls.race = `${urls.suite}/race`;
+  }
   const boxes = page.locator('input[type="checkbox"][aria-label^="Compare"]');
   if ((await boxes.count()) >= 2) {
     await boxes.nth(0).check();
@@ -79,6 +85,11 @@ try {
         if (only && !only.includes(name)) continue;
         await p.goto(url);
         await p.waitForLoadState("networkidle");
+        if (name === "race") {
+          await p.locator("body").click({ position: { x: 1, y: 1 } });
+          await p.keyboard.press("End"); // every lane at its end: outcomes shown
+          await p.waitForTimeout(Number(process.env.SETTLE_MS ?? 6000));
+        }
         if (name === "episode") {
           await p.locator("body").click({ position: { x: 1, y: 1 } });
           if (process.env.EPISODE_STEP) await p.goto(`${url}#step-${process.env.EPISODE_STEP}`);
