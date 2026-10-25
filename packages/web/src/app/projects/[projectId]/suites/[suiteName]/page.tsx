@@ -67,6 +67,7 @@ export default async function SuitePage({ params, searchParams }: PageProps<"/pr
       title: `${label(r.id)}: ${pct(r.rate)} (95% CI ${pct(r.lo)}–${pct(r.hi)}) at ${formatTokens(r.meanTokens)} tokens per episode`,
     }));
   const front = paretoFront(points);
+  const pointNo = new Map(points.map((p, i) => [p.id, i + 1])); // the chart's point numbers
   const frontRows = points.filter((p) => front.has(p.id)).sort((a, b) => b.rate - a.rate || a.x - b.x);
   const dominated = points.filter((p) => !front.has(p.id)).map((p) => ({ p, by: dominatedBy(points, p.id)! }));
   const maxTokens = Math.max(1, ...rows.map((r) => r.meanTokens ?? 0));
@@ -181,6 +182,9 @@ export default async function SuitePage({ params, searchParams }: PageProps<"/pr
                         <StatusDot status={r.status} />
                         <Link href={`/experiments/${r.id}`} className="truncate font-medium hover:underline" title={r.name}>{label(r.id)}</Link>
                         {front.has(r.id) && <span className="rounded bg-accent-soft px-1 text-[10.5px] font-medium text-accent">front</span>}
+                        {pointNo.has(r.id) && (
+                          <span className="ml-auto shrink-0 font-mono text-[10.5px] text-faint" title="point number in the reliability vs cost chart">#{pointNo.get(r.id)}</span>
+                        )}
                       </span>
                       <span className="mt-0.5 truncate pl-4 font-mono text-[11px] text-muted" title={`${r.harness} v${r.version ?? "?"} · ${r.config}`}>
                         {r.harness} v{r.version ?? "?"}{r.config ? ` · ${r.config}` : ""}

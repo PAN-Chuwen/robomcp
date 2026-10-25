@@ -13,6 +13,7 @@ import {
   layoutLabels,
   niceTicks,
   paretoFront,
+  rateFloor,
   perturbationChips,
   runLabels,
   suiteFromSlug,
@@ -180,6 +181,24 @@ describe("reliability vs cost", () => {
     expect(c.frontPath.startsWith("M")).toBe(true);
     expect(c.frontPath.endsWith("H620.0")).toBe(true);
     expect(c.xTicks.at(-1)!.x).toBeCloseTo(620);
+    expect(c.yTicks.map((t) => t.v)).toEqual([0, 0.25, 0.5, 0.75, 1]);
+  });
+
+  it("zooms the rate axis to the lowest whisker when every run is at least 50% reliable", () => {
+    const high = [
+      { id: "a", x: 10, rate: 1, lo: 0.8, hi: 1 },
+      { id: "b", x: 20, rate: 13 / 15, lo: 0.62, hi: 0.96 },
+    ];
+    expect(rateFloor(high)).toBe(0.6);
+    expect(rateFloor([{ id: "a", x: 1, rate: 1, lo: 0.7, hi: 1 }])).toBe(0.7);
+    expect(rateFloor([...high, { id: "c", x: 5, rate: 0.53, lo: 0.3, hi: 0.75 }])).toBe(0);
+    expect(rateFloor([])).toBe(0);
+    const c = costChart(high, 100, 100, { l: 0, r: 0, t: 0, b: 0 }, 0.6);
+    expect(c.yTicks.map((t) => t.v)).toEqual([0.6, 0.7, 0.8, 0.9, 1]);
+    expect(c.yTicks[0].y).toBeCloseTo(100);
+    const b = c.points.find((p) => p.id === "b")!;
+    expect(b.y0).toBeCloseTo(((1 - 0.62) / 0.4) * 100); // the whisker's low end stays inside the plot
+    expect(c.yFloor).toBe(0.6);
   });
 });
 
@@ -200,5 +219,16 @@ describe("run labels and label layout", () => {
     expect(pos[0]).toEqual({ x: 109, y: 54, anchor: "start" });
     expect(pos[1].y).toBe(67);
     expect(pos[2]).toMatchObject({ x: 581, anchor: "end" });
+  });
+
+  it("moves a label below other marks it would cover", () => {
+    // a label right of (10, 0) would run over the marks at x 20 and 30 on the same line
+    const [free] = layoutLabels([{ cx: 10, cy: 0 }], 100, { gap: 7, width: 40 });
+    expect(free.y).toBe(4);
+    const [moved] = layoutLabels([{ cx: 10, cy: 0 }], 100, { gap: 7, width: 40, obstacles: [{ cx: 20, cy: 0 }, { cx: 30, cy: 2 }], mark: [3, 4] });
+    expect(moved.y).toBeGreaterThanOrEqual(4 + 7 + 3.5);
+    // marks outside the label's span do not move it
+    const [kept] = layoutLabels([{ cx: 10, cy: 0 }], 100, { gap: 7, width: 40, obstacles: [{ cx: 80, cy: 0 }], mark: [3, 4] });
+    expect(kept.y).toBe(4);
   });
 });

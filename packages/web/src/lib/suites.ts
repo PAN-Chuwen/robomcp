@@ -318,13 +318,28 @@ export interface CostChart {
   points: (CostPoint & { cx: number; cy: number; y0: number; y1: number; front: boolean })[];
   /** The front as a step line, cheapest first: each point holds its rate until the next, better one. */
   frontPath: string;
+  /** The success rate at the bottom of the y axis (0 unless the axis was zoomed). */
+  yFloor: number;
 }
 
-export function costChart(points: CostPoint[], width = 640, height = 320, pad = { l: 44, r: 16, t: 14, b: 36 }): CostChart {
+/**
+ * Where the rate axis can start so the points are not squeezed into the top strip: the lowest Wilson bound, rounded
+ * down to 10%, when every bound is at or above 50%; otherwise 0. Whiskers always stay fully inside.
+ */
+export function rateFloor(points: CostPoint[]): number {
+  if (!points.length) return 0;
+  const lo = Math.min(...points.map((p) => Math.min(p.lo, p.rate)));
+  return lo >= 0.5 ? Math.floor(lo * 10 + 1e-9) / 10 : 0;
+}
+
+export function costChart(points: CostPoint[], width = 640, height = 320, pad = { l: 44, r: 16, t: 14, b: 36 }, yFloor = 0): CostChart {
   const xs = niceTicks(Math.max(...points.map((p) => p.x), 1));
   const plot = { left: pad.l, top: pad.t, right: width - pad.r, bottom: height - pad.b };
   const x = linear([0, xs[xs.length - 1]], [plot.left, plot.right]);
-  const y = linear([0, 1], [plot.bottom, plot.top]);
+  const y = linear([yFloor, 1], [plot.bottom, plot.top]);
+  const step = 1 - yFloor <= 0.5 ? 0.1 : 0.25;
+  const yTicks: number[] = [];
+  for (let v = 1; v >= yFloor - 1e-9; v -= step) yTicks.unshift(Math.round(v * 100) / 100);
   const front = paretoFront(points);
   const placed = points.map((p) => ({ ...p, cx: x(p.x), cy: y(p.rate), y0: y(p.lo), y1: y(p.hi), front: front.has(p.id) }));
   const f = placed.filter((p) => p.front).sort((a, b) => a.cx - b.cx);
@@ -338,9 +353,10 @@ export function costChart(points: CostPoint[], width = 640, height = 320, pad = 
     height,
     plot,
     xTicks: xs.map((v) => ({ v, x: x(v) })),
-    yTicks: [0, 0.25, 0.5, 0.75, 1].map((v) => ({ v, y: y(v) })),
+    yTicks: yTicks.map((v) => ({ v, y: y(v) })),
     points: placed,
     frontPath,
+    yFloor,
   };
 }
 
@@ -382,12 +398,13 @@ export function runLabels(rows: { id: string; name: string; harness: string; cre
 
 /**
  * Label positions for chart points: right of the point (left near the right edge), pushed down in `gap` steps
- * while they would overlap a label already placed nearby. Returns y and anchor per point, in input order.
+ * while they would overlap a label already placed nearby or one of the `obstacles` (other marks, as boxes of
+ * half-size `mark` around their centres). Returns y and anchor per point, in input order.
  */
 export function layoutLabels(
   points: { cx: number; cy: number }[],
   right: number,
-  { gap = 13, width = 130 } = {},
+  { gap = 13, width = 130, obstacles = [] as { cx: number; cy: number }[], mark = [0, 0] as [number, number] } = {},
 ): { x: number; y: number; anchor: "start" | "end" }[] {
   const placed: { x0: number; x1: number; y: number }[] = [];
   const order = points.map((p, i) => ({ p, i })).sort((a, b) => a.p.cy - b.p.cy || a.p.cx - b.p.cx);
@@ -397,7 +414,10 @@ export function layoutLabels(
     const x = anchor === "start" ? p.cx + 9 : p.cx - 9;
     const [x0, x1] = anchor === "start" ? [x, x + width] : [x - width, x];
     let y = p.cy + 4;
-    while (placed.some((q) => q.x0 < x1 && x0 < q.x1 && Math.abs(q.y - y) < gap)) y += gap;
+    const hits = (yy: number) =>
+      placed.some((q) => q.x0 < x1 && x0 < q.x1 && Math.abs(q.y - yy) < gap) ||
+      obstacles.some((o) => o.cx + mark[0] > x0 && o.cx - mark[0] < x1 && Math.abs(o.cy + 4 - yy) < gap / 2 + mark[1]);
+    for (let tries = 0; hits(y) && tries < 50; tries++) y += gap;
     placed.push({ x0, x1, y });
     out[i] = { x, y, anchor };
   }
