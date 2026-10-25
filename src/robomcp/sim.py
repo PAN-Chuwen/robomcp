@@ -30,10 +30,12 @@ APPROACH_HEIGHT = 0.07  # hover height above a target before descending
 TRAY_NAME = "tray"
 # Placement slots inside the 8 x 8 cm tray (offsets from its centre), diagonal pairs first so the
 # open gripper does not brush a neighbouring cube.
-# Gripper height when releasing onto the table / into the tray (floor 4 mm up); higher drops make cubes tumble.
-TABLE_RELEASE_Z = 0.015
-TRAY_RELEASE_Z = 0.019
-TRAY_SLOTS = [(0.018, 0.018), (-0.018, -0.018), (0.018, -0.018), (-0.018, 0.018)]
+# Release with the tip this far above the object's resting height (a 24 mm cube: tip at 15 mm on the table,
+# 19 mm on the 4 mm tray floor); higher drops make objects tumble.
+RELEASE_GAP = 0.003
+# Placement slots inside the tray, as fractions of its inner half-width (0.018 m in the 8 cm tray).
+TRAY_SLOTS = [(0.45, 0.45), (-0.45, -0.45), (0.45, -0.45), (-0.45, 0.45)]
+SCENES = {"tabletop": "scene.xml", "kitting": "kitting.xml"}
 POSE_EVERY = 8  # physics steps between pose frames: 25 Hz at the 5 ms timestep
 # A joint that ends a move this far from its target was stopped by something. Free moves end within
 # 0.0007 rad, scraping a wall 0.0023 rad, a blocked approach 0.22-0.44 rad short.
@@ -63,8 +65,11 @@ class SkillError(RuntimeError):
 
 
 class TabletopSim:
-    def __init__(self, record: bool = False, render_size: tuple[int, int] = (640, 480)):
-        self.model = mujoco.MjModel.from_xml_path(str(MODEL_DIR / "scene.xml"))
+    def __init__(self, record: bool = False, render_size: tuple[int, int] = (640, 480), scene: str | None = None):
+        self.scene = scene or os.environ.get("ROBOMCP_SCENE", "tabletop")
+        if self.scene not in SCENES:
+            raise ValueError(f"unknown scene {self.scene!r}: {sorted(SCENES)}")
+        self.model = mujoco.MjModel.from_xml_path(str(MODEL_DIR / SCENES[self.scene]))
         self.data = mujoco.MjData(self.model)
         self._ik_model = mujoco.MjModel.from_xml_path(str(MODEL_DIR / "so101.xml"))
         self._ik_config = mink.Configuration(self._ik_model)
@@ -72,9 +77,16 @@ class TabletopSim:
         self._site = "gripperframe"
         self._arm_qadr = [self.model.joint(j).qposadr[0] for j in ARM_JOINTS]
         self._grip_qadr = self.model.joint("gripper").qposadr[0]
-        self.objects = [
-            self.model.body(i).name for i in range(self.model.nbody) if self.model.body(i).name.endswith("_cube")
-        ]
+        free = mujoco.mjtJoint.mjJNT_FREE
+        self.objects = [self.model.body(i).name for i in range(self.model.nbody)
+                        if self.model.body_jntnum[i] and self.model.jnt_type[self.model.body_jntadr[i]] == free]
+        # Tray (or tote): inner half-width, floor top and wall top, from its geoms.
+        tray = self.model.body(TRAY_NAME).id
+        geoms = np.flatnonzero(self.model.geom_bodyid == tray)
+        floor = self.model.geom("tray_floor").id
+        self.tray_half = float(self.model.geom_size[floor][0]) - 0.002
+        self.tray_floor_z = float(self.model.geom_pos[floor][2] + self.model.geom_size[floor][2])
+        self.tray_wall_z = float(max(self.model.geom_pos[g][2] + self.model.geom_size[g][2] for g in geoms))
         self.record = record
         self.frames: list[np.ndarray] = []
         # Live view: when ROBOMCP_LIVE_DIR is set, the latest frame is written there as frame.jpg for the web console.
@@ -100,7 +112,7 @@ class TabletopSim:
         # Contact monitor (ground truth, for the episode log): arm bodies touching anything other than the object
         # the current skill is meant to touch. The agent never sees these; it only feels a stall (`blocked`).
         base = self.model.body("base").id
-        self._arm_bodies = {i for i in range(self.model.nbody) if self._descends(i, base)}
+        self.arm_bodies = {i for i in range(self.model.nbody) if self._descends(i, base)}
         self._touch_ok: str | None = None  # the object the current skill grasps or carries
         self._events = self._new_events()
         self._rng = random.Random(0)
@@ -125,7 +137,7 @@ class TabletopSim:
         self.data.ctrl[5] = GRIPPER_OPEN
         for name, (x, y) in (layout or {}).items():
             adr = self.model.joint(self.model.body(name).jntadr[0]).qposadr[0]
-            self.data.qpos[adr : adr + 7] = [x, y, 0.012, 1, 0, 0, 0]
+            self.data.qpos[adr : adr + 7] = [x, y, self.half_height(name), 1, 0, 0, 0]
         mujoco.mj_forward(self.model, self.data)
         self.frames.clear()
         if self._pose_frames is not None:
@@ -134,9 +146,23 @@ class TabletopSim:
 
     def _state(self, name: str, p: np.ndarray) -> ObjectState:
         tray = self.data.xpos[self.model.body(TRAY_NAME).id]
-        in_tray = bool(abs(p[0] - tray[0]) < 0.038 and abs(p[1] - tray[1]) < 0.038 and p[2] < 0.04)
+        inside = abs(p[0] - tray[0]) < self.tray_half and abs(p[1] - tray[1]) < self.tray_half
+        resting_z = self.half_height(name)
+        in_tray = bool(inside and p[2] < self.tray_floor_z + resting_z + 0.02)
         x, y, z = (round(float(v), 4) for v in p)
-        return ObjectState(name, (x, y, z), in_tray, bool(p[2] > 0.03 and not in_tray))
+        return ObjectState(name, (x, y, z), in_tray, bool(p[2] > resting_z + 0.018 and not in_tray))
+
+    def half_height(self, name: str) -> float:
+        """Resting height of an object's centre above its support, from its geometry (box, cylinder, sphere)."""
+        g = int(np.flatnonzero(self.model.geom_bodyid == self.model.body(name).id)[0])
+        size, kind = self.model.geom_size[g], int(self.model.geom_type[g])  # compare as ints, not enums
+        if kind == mujoco.mjtGeom.mjGEOM_BOX.value:
+            return float(size[2])
+        if kind == mujoco.mjtGeom.mjGEOM_CYLINDER.value:
+            return float(size[1])
+        if kind == mujoco.mjtGeom.mjGEOM_CAPSULE.value:
+            return float(size[1] + size[0])
+        return float(size[0])
 
     def object_state(self, name: str) -> ObjectState:
         """Ground truth. For scoring and failure injection only; skills act on perceived_state."""
@@ -169,7 +195,7 @@ class TabletopSim:
             o["distance_to_tray_m"] = round(float(np.hypot(o["position"][0] - tray[0], o["position"][1] - tray[1])), 3)
         return {
             "objects": objects,
-            "tray": {"position": tuple(round(float(v), 4) for v in tray), "size_m": 0.08},
+            "tray": {"position": tuple(round(float(v), 4) for v in tray), "size_m": round(2 * self.tray_half + 0.004, 3)},
             "gripper": {
                 "position": tuple(round(float(v), 4) for v in self.tip_position()),
                 "opening": round(float(self.data.qpos[self._grip_qadr]), 3),
@@ -204,7 +230,7 @@ class TabletopSim:
         tip = self.tip_position()
         for n in self.objects:
             p = self.data.xpos[self.model.body(n).id]
-            if np.linalg.norm(p - tip) < 0.03 and p[2] > 0.025:
+            if np.linalg.norm(p - tip) < 0.03 and p[2] > self.half_height(n) + 0.013:
                 return n
         return None
 
@@ -264,9 +290,9 @@ class TabletopSim:
         force = np.zeros(6)
         for k, c in enumerate(self.data.contact[: self.data.ncon]):
             b1, b2 = int(self.model.geom_bodyid[c.geom1]), int(self.model.geom_bodyid[c.geom2])
-            if (b1 in self._arm_bodies) == (b2 in self._arm_bodies):
+            if (b1 in self.arm_bodies) == (b2 in self.arm_bodies):
                 continue
-            arm, other = (b1, b2) if b1 in self._arm_bodies else (b2, b1)
+            arm, other = (b1, b2) if b1 in self.arm_bodies else (b2, b1)
             other_name = self.model.body(other).name or "table"
             if other_name == self._touch_ok:
                 continue
@@ -369,7 +395,7 @@ class TabletopSim:
                              "grasp_missed")
         return True
 
-    def place(self, x: float, y: float, release_z: float = TABLE_RELEASE_Z) -> None:
+    def place(self, x: float, y: float, support_z: float = 0.0) -> None:
         if not self.gripper_holding():
             raise SkillError("place needs an object in the gripper; pick one first", "not_holding")
         held = self.held_object()
@@ -381,7 +407,14 @@ class TabletopSim:
             off = self.data.xpos[self.model.body(held).id][:2] - self.tip_position()[:2]
             x, y = x - float(off[0]), y - float(off[1])
             self.move_to(x, y, 0.012 + APPROACH_HEIGHT, duration=0.4)
-        self.move_to(x, y, release_z, duration=0.8)
+        release_z = support_z + (self.half_height(held) if held else 0.012) + RELEASE_GAP
+        try:
+            self.move_to(x, y, release_z, duration=0.8)
+        except SkillError as e:
+            # Guarded descent: the object can sit lower in the grip than planned (a 40 g can slides 11 mm
+            # while lifted), so stalling on the way down means it touched down. Release there.
+            if e.code != "blocked":
+                raise
         # Open just enough to let go: a full swing of the moving jaw knocks over neighbouring cubes.
         self.set_gripper(True, opening=GRIPPER_RELEASE)
         self.move_to(x, y, 0.012 + APPROACH_HEIGHT, duration=0.6)
@@ -420,12 +453,12 @@ class TabletopSim:
         tray = self.data.xpos[self.model.body(TRAY_NAME).id]
         seen = self.observe()["objects"]
         taken = [o["position"] for o in seen if o["in_tray"]]  # the held object is lifted, never in_tray
-        slots = [(float(tray[0] + dx), float(tray[1] + dy)) for dx, dy in TRAY_SLOTS]
+        slots = [(float(tray[0] + fx * self.tray_half), float(tray[1] + fy * self.tray_half)) for fx, fy in TRAY_SLOTS]
         clearance = [min((np.hypot(x - p[0], y - p[1]) for p in taken), default=1.0) for x, y in slots]
         best = int(np.argmax(clearance))
         if clearance[best] < 0.03:
             raise SkillError("tray is full", "tray_full")
-        self.place(*slots[best], release_z=TRAY_RELEASE_Z)
+        self.place(*slots[best], support_z=self.tray_floor_z)
 
     # ------------------------------------------------------------ pose track
 

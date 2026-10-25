@@ -1,0 +1,72 @@
+<mujoco model="robomcp kitting">
+  <!-- Order picking into a tote: mixed items in clutter, a tote with walls. Failures come from physics and
+       perception only (docs/roadmap.md, D1). Item properties follow scripts/probe_slip.py: an item's own
+       friction only counts at priority 2 (the gripper pads are priority 1), and below 0.1 it cannot be lifted. -->
+  <include file="so101.xml"/>
+
+  <statistic center="0.2 0 0.1" extent="0.5"/>
+
+  <visual>
+    <!-- dimmer than scene.xml: there, bright items clip to 255 in two channels and orange reads as yellow -->
+    <headlight diffuse="0.35 0.35 0.35" ambient="0.25 0.25 0.25" specular="0 0 0"/>
+    <global azimuth="200" elevation="-35" offwidth="1280" offheight="960"/>
+  </visual>
+
+  <asset>
+    <texture type="skybox" builtin="gradient" rgb1="0.85 0.87 0.9" rgb2="0.55 0.58 0.62" width="512" height="3072"/>
+    <texture type="2d" name="table" builtin="checker" mark="edge" rgb1="0.82 0.78 0.72" rgb2="0.78 0.74 0.68"
+      markrgb="0.7 0.66 0.6" width="300" height="300"/>
+    <!-- matte: with reflectance 0.05 the table mirrored the yellow arm and colour masks read it as the soap -->
+    <material name="table" texture="table" texuniform="true" texrepeat="8 8"/>
+  </asset>
+
+  <default>
+    <default class="item">
+      <geom condim="4" friction="1.2 0.02 0.002" mass="0.02" solref="0.005 1" contype="2" conaffinity="3"/>
+    </default>
+    <default class="tote">
+      <geom type="box" contype="2" conaffinity="1" rgba="0.3 0.32 0.36 1"/>
+    </default>
+  </default>
+
+  <worldbody>
+    <light pos="0.2 0 1.5" dir="0 0 -1" directional="true" diffuse="0.45 0.45 0.45" specular="0 0 0"/>
+    <geom name="table" size="0 0 0.05" type="plane" material="table"/>
+
+    <camera name="top" pos="0.22 0 0.75" xyaxes="0 -1 0 1 0 0"/>
+
+    <!-- items; reset_scene scatters them by seed -->
+    <body name="red_cube" pos="0.20 0.08 0.012">
+      <freejoint/>
+      <geom class="item" name="red_cube" type="box" size="0.012 0.012 0.012" rgba="0.85 0.15 0.15 1"/>
+    </body>
+    <body name="green_cube" pos="0.24 -0.02 0.012">
+      <freejoint/>
+      <geom class="item" name="green_cube" type="box" size="0.012 0.012 0.012" rgba="0.15 0.7 0.25 1"/>
+    </body>
+    <body name="blue_cube" pos="0.18 -0.09 0.012">
+      <freejoint/>
+      <geom class="item" name="blue_cube" type="box" size="0.012 0.012 0.012" rgba="0.15 0.3 0.85 1"/>
+    </body>
+    <!-- a can standing upright: taller, round, 40 g -->
+    <body name="orange_can" pos="0.27 0.05 0.025">
+      <freejoint/>
+      <geom class="item" name="orange_can" type="cylinder" size="0.014 0.025" mass="0.04" rgba="0.95 0.5 0.1 1"/>
+    </body>
+    <!-- a wet bar of soap: friction 0.08 wins over the pads, too slippery to lift (probe_slip: fails below 0.1) -->
+    <body name="yellow_soap" pos="0.15 0.02 0.01">
+      <freejoint/>
+      <geom class="item" name="yellow_soap" type="box" size="0.02 0.012 0.01" priority="2"
+        friction="0.08 0.005 0.0001" rgba="0.95 0.85 0.2 1"/>
+    </body>
+
+    <!-- tote: 10 x 10 cm floor, 3 cm walls -->
+    <body name="tray" pos="0.12 0.20 0">
+      <geom class="tote" name="tray_floor" size="0.05 0.05 0.002" pos="0 0 0.002"/>
+      <geom class="tote" size="0.05 0.002 0.015" pos="0 0.048 0.017"/>
+      <geom class="tote" size="0.05 0.002 0.015" pos="0 -0.048 0.017"/>
+      <geom class="tote" size="0.002 0.05 0.015" pos="0.048 0 0.017"/>
+      <geom class="tote" size="0.002 0.05 0.015" pos="-0.048 0 0.017"/>
+    </body>
+  </worldbody>
+</mujoco>
