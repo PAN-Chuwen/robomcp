@@ -55,7 +55,8 @@ start)
   (cd packages/web && [ -d node_modules ] || npm install --no-audit --no-fund)
   start_bg web bash -c "cd packages/web && exec npm run dev"
   wait_for http://localhost:3000/sign-in web 120
-  for i in $(seq 1 "$workers"); do start_bg "worker$i" uv run --package robomcp-platform robomcp-worker; done
+  # a counting loop: BSD `seq 1 0` counts down (prints 1 and 0), so WORKERS=0 started two workers
+  for ((i = 1; i <= workers; i++)); do start_bg "worker$i" uv run --package robomcp-platform robomcp-worker; done
   echo "workers: $workers"
   echo "warming pages"
   for path in / /sign-in; do up "http://localhost:3000$path" || true; done
