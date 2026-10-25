@@ -103,8 +103,9 @@ class AgentVersionCreate(BaseModel):
     @field_validator("config")
     @classmethod
     def _harness_config(cls, config: dict[str, Any]) -> dict[str, Any]:
-        if config.get("mode", "plan") not in ("bare", "verify", "plan"):
-            raise ValueError("mode must be one of bare, verify, plan")
+        from robomcp.agent.harness import harness_config
+
+        harness_config(config)  # mode preset and per-axis options (planning, verification, reobserve, recovery)
         for key in ("max_turns", "max_verify"):
             if key in config and not (isinstance(config[key], int) and config[key] >= 1):
                 raise ValueError(f"{key} must be a positive integer")

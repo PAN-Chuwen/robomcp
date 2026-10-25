@@ -133,7 +133,8 @@ def test_accepts_a_task_with_a_renamed_check_and_perturbations(make_org):
     assert v["tasks"] == [task]
 
 
-@pytest.mark.parametrize("config", [{"mode": "yolo"}, {"max_turns": 0}, {"max_verify": "2"}])
+@pytest.mark.parametrize("config", [{"mode": "yolo"}, {"max_turns": 0}, {"max_verify": "2"},
+                                    {"mode": "bare", "reobserve": "yes"}, {"planning": "always"}])
 def test_rejects_agent_configs_the_harness_cannot_run(make_org, config):
     org = make_org()
     proj = org.ok("POST", "/v1/projects", {"name": "p"}, 201)

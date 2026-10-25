@@ -14,9 +14,9 @@ from robomcp_platform.storage import LocalStore
 from robomcp_platform.worker import Worker
 
 
-def _spec(task: dict, seed: int = 2) -> EpisodeSpec:
+def _spec(task: dict, seed: int = 2, config: dict | None = None) -> EpisodeSpec:
     ids = [uuid.uuid4() for _ in range(6)]
-    return EpisodeSpec(*ids, task_key=task["key"], task=task, agent_config={"mode": "bare"}, seed=seed,
+    return EpisodeSpec(*ids, task_key=task["key"], task=task, agent_config=config or {"mode": "bare"}, seed=seed,
                        repeat_index=0, attempt=1)
 
 
@@ -65,6 +65,30 @@ def test_runs_with_camera_perception(tmp_path):
     header = json.loads(log.read_text().splitlines()[0])
     assert header["perception"] == "colour-depth" and header["perception_config"]["depth_noise_m"] == 0.001
     assert result.success is True
+
+
+DELAYED = {"key": "red", "perturbations": {"slip": 0.5, "slip_mode": "delayed"}}
+# Claims done after the first placement, then (if asked to look again) picks and places once more.
+CLAIM_THEN_RETRY = [*PUT_RED_IN_TRAY, ("__say__", "完成"), ("pick", {"object_name": "red_cube"}), ("place_in_tray", {})]
+
+
+@pytest.mark.parametrize(("config", "success"), [({"mode": "bare"}, False),
+                                                 ({"mode": "bare", "reobserve": True}, True)])
+def test_reobserve_catches_a_delayed_slip_without_a_verifier(tmp_path, config, success):
+    # Seed 1 slips on the first placement; only a harness that looks again before accepting "done" retries.
+    result = _runner(tmp_path, CLAIM_THEN_RETRY).run(_spec(DELAYED, seed=1, config=config))
+    assert result.success is success and result.metrics["verifier_rounds"] == 0
+
+
+def test_guided_recovery_appends_a_hint_to_failures(tmp_path):
+    calls = [("pick", {"object_name": "purple_cube"}), ("report_infeasible", {"reason": "no purple cube"})]
+    llm = ScriptedLLM(calls)
+    runner = HarnessRunner(store=LocalStore(tmp_path / "a"), llm_factory=lambda cfg: llm)
+    result = runner.run(_spec({"key": "red"}, config={"mode": "bare", "recovery": "guided"}))
+    trace = [json.loads(line) for line in Path(result.trace_uri.removeprefix("file://")).read_text().splitlines()]
+    assert trace[0]["config"]["recovery"] == "guided" and result.metrics["failures"] == {"unknown_object": 1}
+    tool_replies = [m["content"] for m in llm.last_messages if m.get("role") == "tool"]
+    assert "提示" in tool_replies[0] and "提示" not in tool_replies[1]
 
 
 def test_unknown_check_is_rejected():

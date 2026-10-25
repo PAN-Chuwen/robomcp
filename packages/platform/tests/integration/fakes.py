@@ -45,6 +45,7 @@ class ScriptedLLM:
     """Stands in for the model in bare mode: a fixed sequence of tool calls, then a final message.
 
     Lets tests drive the real harness, MCP server and simulator end to end without a network or API key.
+    A ("__say__", text) entry answers with text instead of a tool call (the model claiming it is done).
     """
 
     def __init__(self, calls: list[tuple[str, dict]], final: str = "完成"):
@@ -60,11 +61,14 @@ class ScriptedLLM:
         from openai.types.chat.chat_completion_message_function_tool_call import (
             ChatCompletionMessageFunctionToolCall, Function)
 
+        self.last_messages = messages
         i = self.usage.calls
         self.usage.calls += 1
         if i >= len(self.calls):
             return ChatCompletionMessage(role="assistant", content=self.final)
         name, args = self.calls[i]
+        if name == "__say__":
+            return ChatCompletionMessage(role="assistant", content=str(args))
         call = ChatCompletionMessageFunctionToolCall(id=f"call_{i}", type="function",
                                                     function=Function(name=name, arguments=json.dumps(args)))
         return ChatCompletionMessage(role="assistant", content=None, tool_calls=[call])
