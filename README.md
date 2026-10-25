@@ -1,83 +1,127 @@
 # RoboMCP
 
-An SO-101 robot arm in a MuJoCo tabletop scene, exposed to LLM agents as MCP tools, plus a hand-written agent harness and an eval that compares harness designs.
+An SO-101 robot arm in MuJoCo, exposed to LLM agents as MCP tools; six hand-written agent harnesses; and an
+eval platform (queue, workers, statistics, 3D replay) that measures which harness design is worth its tokens.
 
-让大模型 Agent 通过 MCP 操作 3D 物理场景里的机械臂，并用一套自动评测比较不同的 Harness 设计。
+让大模型 Agent 通过 MCP 操作物理仿真里的机械臂，并用一个评测平台回答："哪种 harness 设计值得它花的 token？"
 
 ```
-LLM agent (Claude Code, or the harness in this repo)
-        │  MCP (stdio, JSON-RPC)
-        ▼
-server.py   11 tools: get_scene, look, pick, place_in_tray, place_at,
-            move_to, set_gripper, go_home, reset_scene, start/save_recording
-        ▼
-sim.py      skills (pick / place) → inverse kinematics (mink) → MuJoCo physics
-            SO-101 arm, three cubes, one tray
+                 ┌──────────── web (Next.js) ─────────────┐
+                 │ suites · reliability vs cost · 3D race │   browser never calls the API (BFF)
+                 └───────────────────┬────────────────────┘
+                                     │
+   API (FastAPI) ── Postgres queue ── workers ── harness (bare | verify | plan |
+        │              MinIO artifacts │          closed_loop | hierarchical | orchestrator)
+        │                              │                 │  MCP (stdio)
+        │                              │                 ▼
+        └── experiments = suite × agent version × seeds   server.py  12 tools, writes the episode log
+                                                          ▼
+                                       sim.py   skills → IK (mink) → MuJoCo; top RGB-D camera perception
+                                                tabletop (3 cubes, tray) | kitting (cubes, can, soap, tote)
 ```
 
 ## What is in here
 
-- **MCP server** (`src/robomcp/server.py`): high-level skills (pick an object, place it in the tray) instead of raw joint angles. Every skill returns `ok`, a reason, and the full scene state, so the agent can check its own work. Tools are `async` because MuJoCo's OpenGL renderer must run on the main thread.
-- **Simulation** (`src/robomcp/sim.py`): top-down grasp IK with [mink](https://github.com/kevinzakka/mink); the 5-DOF arm cannot reach arbitrary 6-DOF poses, so position is weighted above orientation and targets with more than 1 cm residual are reported as unreachable.
-- **Harness** (`src/robomcp/agent/harness.py`), three modes:
-  - `bare`: a plain agent loop over function calling;
-  - `verify`: after the executor says it is done, a verifier sub-agent with its own context compares the scene before and after execution and can send the task back;
-  - `plan`: a planner sub-agent first checks feasibility (e.g. the object does not exist) and writes steps, then execute + verify.
-- **Eval** (`src/robomcp/agent/tasks.py`, `cli.py`): 5 tasks: one simple, two multi-step (one of them with a "don't move the blue cube" constraint), one reasoning ("the cube farthest from the tray"), and a trap that asks for a cube that does not exist. Success is decided by code from the scene state, never by the model's own claim.
-- **Failure injection**: with probability `--slip`, a placed cube bounces out of the tray while the skill still reports success. `--slip-mode immediate` makes this visible in the tool result; `--slip-mode delayed` applies it after the tool returns, so the tool result is stale (like perception lag on a real robot).
-- **Observation vs ground truth**: tools return observations (perceived positions through a `Perception` seam, oracle for now, plus proprioception; grasp success comes from the gripper joint, not from truth). The environment writes its own episode log with the observation and the ground truth of every call; scoring and replay read it, so an agent never sees or reports the truth it is scored on.
-- **Safety gate** (`src/robomcp/safety.py`): `move_to` / `place_at` coordinates are checked against the workspace, table clearance and a base keep-out before anything moves; blocked commands return `blocked: true`.
-- **Replay** (`robomcp-agent replay`): re-runs the episode log's calls on a fresh simulator with the same seed and failure injection, checks each observation and truth against the log (MuJoCo is deterministic, so any difference means the run is not reproducible and the first divergent step is reported), re-applies the eval check, and writes a static viewer: frames, plan, tool calls and verdicts on one timeline.
-- **Web console** (`robomcp-agent console`): type a task, watch the arm live (MJPEG stream), and see the plan, every tool call, and the verifier's verdict.
-- `examples/`: the same agent loop before and after function calling (regex parsing vs. structured tool calls).
+- **Environment** (`src/robomcp/sim.py`, `server.py`)
+  - High-level skills (pick, place in the tray, place at x/y) return `{ok, message, error, scene}`.
+  - `error` is a failure code: `grasp_missed`, `blocked`, `unreachable`, `gate_blocked`, and others.
+  - Every failure comes from a signal a real arm has:
+    - a missed grasp comes from the gripper joint;
+    - "blocked" means a joint stalled more than 0.02 rad short of its target;
+    - IK refuses targets it cannot reach within 4 mm, which is inside the 6 mm grasp tolerance.
+- **Perception** (`perception.py`)
+  - Object positions come from a top RGB-D camera, using either colour masks or a perfect segmenter, back-projected through depth.
+  - Before looking, the arm moves to a pose that keeps it out of the camera's view.
+  - An object that is hidden is absent from the observation.
+  - Depth noise and camera-calibration error are seeded, so replays stay exact.
+  - Ground truth stays in the environment's episode log, which is used for scoring and replay only.
+- **Scenes** (`model/`)
+  - The tabletop scene: three cubes and a tray.
+  - A kitting scene: orders are packed into a walled tote, among the items a can and a bar of soap that cannot be lifted.
+  - Task scenarios: a wrong item already sitting in the tote, or a co-worker who unpacks one item.
+- **Harnesses** (`agent/harness.py`, `agent/architectures.py`)
+  - `bare`, `verify` and `plan` are presets over four axes: planning, verification, reobserve-before-done, and guided recovery.
+  - Three further architectures:
+    - `closed_loop`: a world state, code checks after each skill, and change feedback to the model;
+    - `hierarchical`: subtasks with postconditions that code checks, a reflector that diagnoses failures, and replanning of only the rest of the plan;
+    - `orchestrator`: the agent calls "thinking tools" itself (planner, a verifier that sees facts, and a vision check of the camera image).
+- **Platform** (`packages/platform`)
+  - Orgs, projects, immutable suite and agent versions.
+  - A Postgres job queue with fair share across orgs and heartbeats.
+  - Workers that upload the trace and episode log of every episode.
+  - Statistics: Wilson 95% intervals, pass^k, and an exact McNemar test for paired comparisons.
+- **Web** (`packages/web`)
+  - Experiments are grouped by task suite.
+  - Reliability vs cost: success rate against tokens per episode, with the Pareto front.
+  - A task × harness grid.
+  - Episode replay in 3D, with "agent belief vs truth" ghosts.
+  - A race page: four harnesses on the same task and seed, played on one clock.
+- **Probes** (`scripts/probe_*.py`): every environment decision started from a measurement, for example grasp tolerance, IK residual, camera error, slip versus friction, mass and speed, and natural failure rates. The findings are written up in `docs/engineering-notes.md`.
 
 ## Results
 
-Gemini Flash, 5 tasks × 2 seeds = 10 runs per mode. Tokens and seconds are averages per task.
+Gemini Flash (`gemini-flash-latest`). Success is scored from ground truth, never from the model's claim. Each row
+is one experiment.
 
-| Environment | bare | verify | plan |
+**1. Delayed silent failure (tabletop, p = 0.5 slip after placing), 5 tasks × 3 seeds**
+
+| Harness | Success | Tokens / episode |
+|---|---|---|
+| bare | 8/15 (30–75%) | 14.9k |
+| **bare + reobserve** | **15/15** (80–100%) | **26.2k** |
+| plan | 15/15 | 32.7k |
+| verify | 15/15 | 35.9k |
+
+Looking again before accepting "done" gets the verifier's reliability without a verifier call, using 27% fewer
+tokens than `verify`. The paired comparison with bare is 7 to 0, exact McNemar p = 0.016.
+
+**2. Camera instead of oracle coordinates (tabletop, ideal), 15 episodes each:** bare, verify and plan all score
+15/15 with the camera, and still 15/15 with 2 mm depth noise and a 3 mm + 0.5° calibration error. Perception
+errors cause the occasional `grasp_missed`, and every harness recovers from it.
+
+**3. Kitting orders (colour camera), 5 orders × 3 seeds:** every configuration scores 15/15 except `plan` at 13/15.
+In those two failures:
+- the soap was explained in prose but never reported as infeasible, and the verifier trusted that explanation (this is fixed: the verifier now sees reports and failure codes);
+- a misread scene led to an absurd placement target.
+
+**4. Kitting, hard (wrong item in the tote, co-worker, infeasible item, sensor error), 5 tasks × 4 seeds**
+
+| Harness | Success (Wilson 95%) | Tokens / episode | Tool calls |
 |---|---|---|---|
-| Ideal (no failures) | 10/10 · 7.4k tok · 12 s | 10/10 · 8.1k · 13 s | 10/10 · 8.1k · 16 s |
-| Delayed silent failure (p = 0.5), verifier v1 | 5/10 | 7/10 | 8/10 |
-| Delayed silent failure (p = 0.5), verifier v2 | **6/10** · 13.7k · 16 s | **10/10** · 31.9k · 32 s | **10/10** · 35.9k · 37 s |
+| verify | 20/20 (84–100%) | 83k | 13.0 |
+| plan | 20/20 (84–100%) | 90k | 13.4 |
+| **hierarchical** | 19/20 (76–99%) | **38k** | 10.3 |
+| bare | 18/20 (70–97%) | 75k | 12.7 |
+| closed-loop | 18/20 (70–97%) | 79k | 12.4 |
+| orchestrator | 13/15 + 5 errors (bug, see below) | 59k | 9.0 |
 
-Verifier v1 row: 2026-10-20. Other rows: 2026-10-22, after the observation/truth split: the agent and the verifier see observations only, and success is scored from the ground truth in the environment's episode log. Perception is still the oracle, so observations differ from truth only in `holding` (a bool instead of the object's name); unchanged scores are expected. An earlier run the same day, before the split, gave bare 5/10: with 10 runs per mode a one-run difference is within noise.
+- **Hierarchical costs less than half of verify's tokens** (38k vs 83k): each subtask runs in a short, fresh context, and code checks the postconditions instead of an LLM.
+- **The rates overlap** at n = 20, so this run does not separate the reliable harnesses.
+- **Orchestrator:** 5 episodes errored because its vision tool read an MCP field by the wrong name (`mimeType`, but SDK v2 uses `mime_type`). That is fixed on `wip/after-demo` and the rerun is in `docs/engineering-notes.md`.
 
-What the numbers say:
-
-1. In the ideal environment every mode succeeds; extra harness layers only cost time.
-2. When a failure is visible in the tool result, even `bare` recovers by itself: accurate observations let the executor verify its own work.
-3. When the tool result is stale, `bare` trusts the reported success and fails; the verifier re-reads the scene and catches it, at about 3.5–5× the tokens.
-4. Verifier v1 only saw the scene *after* execution. For "put the cube farthest from the tray into the tray" it re-picked the "farthest" cube among the remaining ones and rejected correct work; it also failed a correct refusal on the trap task. v2 gets the scene before and after. A wrong verifier is worse than none, because it overturns correct results.
-
-Small sample, one model, synthetic failures: treat these as a direction, not a benchmark.
+Caveats: one model, small samples, synthetic scenes. Treat these numbers as a direction, not a benchmark.
 
 ## Run
 
-Requires Python 3.12 and [uv](https://docs.astral.sh/uv/). The harness talks to any OpenAI-compatible API: set `DEEPSEEK_API_KEY` in `.env` for DeepSeek, or `GEMINI_API_KEY` for Gemini (`LLM_PROVIDER` / `LLM_MODEL` override the choice).
+Requires Python 3.12, [uv](https://docs.astral.sh/uv/), Node 22+, and Docker (Docker Desktop or colima). The
+harness talks to any OpenAI-compatible API: set `GEMINI_API_KEY` or `DEEPSEEK_API_KEY` in `.env`.
 
 ```bash
-uv sync
+cp .env.example .env
+make demo                 # Postgres + MinIO, migrations, API :8000, web :3000, 2 workers  (WORKERS=0: browse only)
+make demo-status
+make demo-stop
 
-# MCP server over stdio (e.g. add it to Claude Code's .mcp.json)
-uv run robomcp-server
+uv run robomcp-server     # the MCP server on its own (e.g. for Claude Code's .mcp.json)
+uv run robomcp-agent run "把红色方块放进托盘" --mode closed_loop --seed 1 --slip 0.5 --slip-mode delayed
+uv run robomcp-agent replay out/traces/<run>.jsonl      # step-by-step reproducibility check + viewer
 
-# One task
-uv run robomcp-agent run "把红色方块放进托盘" --mode plan --seed 1 --slip 0.5 --slip-mode delayed
-
-# Eval
-uv run robomcp-agent eval --modes bare,verify,plan --seeds 1,2
-uv run robomcp-agent eval --modes bare,verify,plan --seeds 1,2 --slip 0.5 --slip-mode delayed
-
-# Replay a run: step-by-step reproducibility check + viewer at out/replays/<run>/index.html
-uv run robomcp-agent replay out/traces/<run>.jsonl
-
-# Web console at http://127.0.0.1:8765
-uv run robomcp-agent console
+uv run pytest && make test && (cd packages/web && npm test)
 ```
 
-Traces of every run are written to `out/traces/*.jsonl`, eval results to `out/eval-*.json`.
+`docs/demo.md` is a five-minute walkthrough of the web app. `docs/roadmap.md` explains the direction behind it,
+and `docs/engineering-notes.md` records the decisions and the measurements behind them.
 
 ## Credits
 
-The SO-101 model and meshes in `src/robomcp/model/` come from [MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie) under the Apache License 2.0 (see `src/robomcp/model/LICENSE`); the tabletop scene is added on top.
+The SO-101 model and meshes in `src/robomcp/model/` come from [MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie) under the Apache License 2.0 (see `src/robomcp/model/LICENSE`); the scenes are added on top.
