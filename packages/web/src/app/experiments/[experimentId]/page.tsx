@@ -13,6 +13,7 @@ import { formatDate, formatMetric, pct, shortId } from "@/lib/format";
 import { perturbationLabel, versionLabels } from "@/lib/labels";
 import { metric, summarise } from "@/lib/metrics";
 import { outcomeGrid } from "@/lib/outcomes";
+import { suiteSlug } from "@/lib/suites";
 
 export const metadata: Metadata = { title: "Experiment" };
 
@@ -86,7 +87,13 @@ export default async function ExperimentPage({ params, searchParams }: PageProps
           <h1 className="text-[24px] leading-tight font-semibold tracking-[-0.02em]">{name}</h1>
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="chip">agent {label.agent(e.agent_version_id)}</span>
-            <span className="chip">suite {label.suite(e.suite_version_id)}</span>
+            {suite ? (
+              <Link href={`/projects/${project.id}/suites/${suiteSlug(suite.suite_name)}`} className="chip hover:text-fg" title="compare every harness on this suite">
+                suite {label.suite(e.suite_version_id)} →
+              </Link>
+            ) : (
+              <span className="chip">suite {label.suite(e.suite_version_id)}</span>
+            )}
             {injection && <span className="chip">{injection}</span>}
             <span className="chip">
               {r.per_task.length} tasks × {e.seeds.length} seeds × {e.repeats} repeats

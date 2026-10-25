@@ -3,12 +3,14 @@ import Link from "next/link";
 import { PageBody, TopBar } from "@/components/Crumbs";
 import { Replay } from "@/components/Replay";
 import { StatusBadge } from "@/components/StatusBadge";
-import { getEpisode, getExperiment, getProject } from "@/lib/api/queries";
+import { getEpisode, getExperiment, getProject, getProjectExperiments, getVersions } from "@/lib/api/queries";
 import { api, getArtifact } from "@/lib/api/server";
 import { beliefTrack, describeDivergence, describeReveal } from "@/lib/belief";
 import { formatDate, formatMetric, shortId } from "@/lib/format";
 import { poseTrackFromLog } from "@/lib/poses";
+import { pickRaceExperiments, raceQuery } from "@/lib/race";
 import { joinRun } from "@/lib/run";
+import { groupBySuite, suiteSlug } from "@/lib/suites";
 
 export const metadata: Metadata = { title: "Episode replay" };
 
@@ -30,7 +32,20 @@ export default async function EpisodePage({ params }: PageProps<"/episodes/[epis
     ep.trace_uri ? getArtifact(client, episodeId, "trace") : null,
     ep.episode_log_uri ? getArtifact(client, episodeId, "episode_log") : null,
   ]);
-  const project = await getProject(experiment.project_id);
+  const [project, versions, siblings] = await Promise.all([
+    getProject(experiment.project_id),
+    getVersions(experiment.project_id),
+    getProjectExperiments(experiment.project_id),
+  ]);
+  // race this episode's scene: this experiment in lane A, the newest run of the suite's other harnesses beside it
+  const suite = versions.suites.find((v) => v.id === experiment.suite_version_id);
+  const group = suite ? groupBySuite(siblings, versions.suites).find((g) => g.name === suite.suite_name) : undefined;
+  const others = group ? pickRaceExperiments(group.experiments.filter((x) => x.agent_version_id !== experiment.agent_version_id), [], 3) : [];
+  const raceHref = suite
+    ? `/projects/${project.id}/suites/${suiteSlug(suite.suite_name)}/race${raceQuery({
+      task: ep.task_key, seed: ep.seed, repeat: ep.repeat_index, experiments: [experiment.id, ...others.map((x) => x.id)],
+    })}`
+    : null;
   const run = joinRun(trace, log);
   // Poses are parsed and downsampled here, so the client gets a compact track instead of the raw log.
   const poses = log ? poseTrackFromLog(log, run.steps.map((s) => s.step)) : null;
@@ -50,6 +65,11 @@ export default async function EpisodePage({ params }: PageProps<"/episodes/[epis
           { label: `${ep.task_key} · seed ${ep.seed} · r${ep.repeat_index}` },
         ]}
       >
+        {raceHref && (
+          <Link className="btn text-xs" href={raceHref} title="the same task and seed under every harness of this suite">
+            Race other harnesses
+          </Link>
+        )}
         <StatusBadge status={ep.status} />
       </TopBar>
       <PageBody wide>
