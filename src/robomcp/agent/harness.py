@@ -191,7 +191,7 @@ class Harness:
             return text[:80]
         if "ok" in d:
             return f"ok={d['ok']} {d.get('message', '')}"
-        return "场景已读取"
+        return "scene read"
 
     # --------------------------------------------------------------- sub-agents
 
@@ -276,7 +276,7 @@ class Harness:
                     if on_result:
                         out += on_result(name, args, out)
                 messages.append({"role": "tool", "tool_call_id": call.id, "content": out})
-        return "（达到最大轮数，停止）"
+        return "(max turns reached, stopped)"
 
     def _with_hint(self, out: str) -> str:
         """Guided recovery: append what the failure code usually calls for."""
@@ -331,7 +331,7 @@ class Harness:
             res.planner = plan
             self._log(res, "plan", plan=plan)
             if not plan.get("feasible", True):
-                res.final_text = f"规划判断无法完成：{plan.get('reason')}"
+                res.final_text = f"planner: infeasible — {plan.get('reason')}"
                 # The planner's refusal is the harness's report: infeasible orders only count when reported.
                 await self._call(robot, res, "report_infeasible", {"reason": str(plan.get("reason"))})
                 return

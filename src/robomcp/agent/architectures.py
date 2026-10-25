@@ -226,7 +226,7 @@ async def solve_hierarchical(h: Harness, robot, tools, goal: str, scene: str, re
     if infeasible:
         reason = "；".join(f"{i.get('item')}: {i.get('reason')}" for i in infeasible)
         await h._call(robot, res, "report_infeasible", {"reason": reason})
-    res.final_text = f"完成子任务：{'；'.join(done) or '无'}" + (f"；做不到：{res.reported}" if infeasible else "")
+    res.final_text = f"subtasks done: {'; '.join(done) or 'none'}" + (f"; infeasible: {res.reported}" if infeasible else "")
 
 
 # --------------------------------------------------------------------------------------------- orchestrator
