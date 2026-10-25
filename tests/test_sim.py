@@ -99,3 +99,24 @@ def test_arm_contacts_are_recorded_but_not_the_grasped_object():
     sim.place_in_tray()
     touched = {c["other"] for c in sim.take_events()["contacts"]}
     assert "tray" in touched  # the moving jaw rubs the tray wall on release (scripts/probe_obstacle.py)
+
+
+def test_place_reports_dropped_when_the_object_slips_out_on_the_way(sim):
+    sim.reset(LAYOUT)
+    sim.pick("red_cube")
+    move = sim.move_to
+
+    def slip_then_move(*a, **k):  # the cube falls out during the transfer to the target
+        sim.data.ctrl[5] = 1.2
+        sim._settle(80)
+        sim.data.ctrl[5] = -0.17
+        sim._settle(80)
+        return move(*a, **k)
+
+    sim.move_to = slip_then_move
+    try:
+        with pytest.raises(SkillError) as e:
+            sim.place_in_tray()
+    finally:
+        sim.move_to = move
+    assert e.value.code == "dropped"

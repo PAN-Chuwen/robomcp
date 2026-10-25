@@ -66,7 +66,7 @@ class ObjectState:
 class SkillError(RuntimeError):
     """A skill could not be executed. `code` names the cause for harnesses and evals:
 
-    unknown_object, not_detected, already_holding, not_holding, grasp_missed,
+    unknown_object, not_detected, already_holding, not_holding, grasp_missed, dropped,
     tray_full, unreachable (no IK solution within IK_MAX_RESIDUAL_M), blocked (the arm stalled).
     """
 
@@ -436,10 +436,16 @@ class TabletopSim:
         held = self.held_object()
         self._touch_ok = held
         self.move_to(x, y, 0.012 + APPROACH_HEIGHT)
+        if not self.gripper_holding():
+            # Proprioception again: the jaw closed past the holding angle on the way, so the object slipped out.
+            # Measuring the offset on it anyway aimed a placement 578 mm away (a soap flung across the table).
+            raise SkillError("dropped: the object slipped out of the gripper on the way to the target", "dropped")
         if held:
             # Aim the object, not the tip: the cube sits off-centre in the grip, and the offset turns
             # with the wrist (5-DOF: yaw follows the base pan), so measure it here above the target.
             off = self.data.xpos[self.model.body(held).id][:2] - self.tip_position()[:2]
+            if np.hypot(*off) > 0.03:  # a held item is within ~3 cm of the tip; anything else is not in the grip
+                off = np.zeros(2)
             x, y = x - float(off[0]), y - float(off[1])
             self.move_to(x, y, 0.012 + APPROACH_HEIGHT, duration=0.4)
         release_z = support_z + (self.half_height(held) if held else 0.012) + RELEASE_GAP
