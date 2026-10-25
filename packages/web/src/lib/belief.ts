@@ -203,3 +203,45 @@ export function describeReveal(d: Revealed): string {
     `${d.object} had moved ${((d.deltaMm ?? 0) / 10).toFixed(1)} cm`;
   return `The ${d.by}'s read at step ${d.step} showed ${what} since the agent last saw it (step ${d.seenAt}).`;
 }
+
+/** A belief ghost for the 3D view: where the agent thinks an object is, next to where it is. */
+export interface BeliefGhost {
+  name: string;
+  believed: [number, number, number];
+  truth: [number, number, number] | null;
+  colour: string;
+  seenAt: number | null;
+  inTray: boolean;
+  /** diverged: the agent still believes this; revealed: it believed this until the read at this step. */
+  kind: "diverged" | "revealed";
+}
+
+/** The ghosts at one step: open divergences, plus what a read at this very step just corrected. */
+export function ghostsAt(track: BeliefTrack, run: Run, i: number, colour: (name: string) => string): BeliefGhost[] {
+  const b = track.steps[i];
+  const step = run.steps[i];
+  if (!b || !step) return [];
+  const diverged = b.objects
+    .filter((o) => o.diverged && o.believed)
+    .map((o): BeliefGhost => ({
+      name: o.name,
+      believed: o.believed!.position,
+      truth: o.truth?.position ?? null,
+      colour: colour(o.name),
+      seenAt: o.seenAt,
+      inTray: o.believed!.in_tray,
+      kind: "diverged",
+    }));
+  const revealed = track.revealed
+    .filter((d) => d.stepIndex === i)
+    .map((d): BeliefGhost => ({
+      name: d.object,
+      believed: d.before.position,
+      truth: step.truth.objects.find((o) => o.name === d.object)?.position ?? null,
+      colour: colour(d.object),
+      seenAt: d.seenAt,
+      inTray: d.before.in_tray,
+      kind: "revealed",
+    }));
+  return diverged.concat(revealed);
+}

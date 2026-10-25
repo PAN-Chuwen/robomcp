@@ -4,7 +4,7 @@ import dynamic from "next/dynamic";
 import { type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { CameraView, Ghost, PlaybackClock } from "@/components/replay3d/Scene3D";
 import { SceneView } from "@/components/SceneView";
-import { type BeliefStep, beliefTrack } from "@/lib/belief";
+import { type BeliefStep, beliefTrack, ghostsAt } from "@/lib/belief";
 import { formatVec } from "@/lib/format";
 import { type PoseTrack, tcpOffset } from "@/lib/poses";
 import { moveStep, type Run, type RunStep, type TimelineItem } from "@/lib/run";
@@ -209,30 +209,7 @@ export function Replay({ run, poses }: { run: Run; poses: PoseTrack | null }) {
 
   const step = steps[current];
   const bstep = belief.steps[current];
-  const ghosts: Ghost[] = bstep.objects
-    .filter((o) => o.diverged && o.believed)
-    .map((o): Ghost => ({
-      name: o.name,
-      believed: o.believed!.position,
-      truth: o.truth?.position ?? null,
-      colour: objectColour(o.name),
-      seenAt: o.seenAt,
-      inTray: o.believed!.in_tray,
-      kind: "diverged",
-    }))
-    .concat(
-      belief.revealed
-        .filter((d) => d.stepIndex === current)
-        .map((d): Ghost => ({
-          name: d.object,
-          believed: d.before.position,
-          truth: step.truth.objects.find((o) => o.name === d.object)?.position ?? null,
-          colour: objectColour(d.object),
-          seenAt: d.seenAt,
-          inTray: d.before.in_tray,
-          kind: "revealed",
-        })),
-    );
+  const ghosts: Ghost[] = ghostsAt(belief, run, current, objectColour);
   const trails = objectTrails(steps.map((s) => s.truth), current);
   const show3d = mode === "3d" && poses !== null && problem === null;
   const onsetSteps = new Set(belief.onsets.map((d) => d.stepIndex));

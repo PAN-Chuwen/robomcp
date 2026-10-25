@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { beliefTrack, describeDivergence, describeReveal, seenBy } from "./belief";
+import { beliefTrack, describeDivergence, describeReveal, ghostsAt, seenBy } from "./belief";
 import { joinRun } from "./run";
 
 const fixture = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
@@ -122,5 +122,16 @@ describe("beliefTrack revealed", () => {
     expect(track.onsets).toEqual([]);
     expect(describeReveal(track.revealed[0])).toBe(
       "The verifier's read at step 1 showed red_cube had left the tray since the agent last saw it (step 0).");
+  });
+});
+
+describe("ghostsAt", () => {
+  it("marks where the agent still believes the slipped cube is, next to the truth", () => {
+    const track = beliefTrack(bare);
+    expect(ghostsAt(track, bare, 4, () => "#f00")).toEqual([]);
+    const [g] = ghostsAt(track, bare, 5, () => "#f00");
+    expect(g).toMatchObject({ name: "red_cube", kind: "diverged", inTray: true, seenAt: 4, colour: "#f00" });
+    expect(g.truth).toEqual(bare.steps[5].truth.objects.find((o) => o.name === "red_cube")!.position);
+    expect(ghostsAt(track, bare, 99, () => "#f00")).toEqual([]);
   });
 });
