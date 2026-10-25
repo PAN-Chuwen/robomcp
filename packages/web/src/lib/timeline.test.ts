@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clockToFraction, fractionToClock, STEP_S_WITHOUT_POSES, stepAtTime, stepEnds, stepSpans } from "./timeline";
+import { clockToFraction, fractionToClock, labelledMarkers, STEP_S_WITHOUT_POSES, stepAtTime, stepEnds, stepSpans } from "./timeline";
 
 describe("stepEnds", () => {
   it("uses a fixed duration per step without poses", () => {
@@ -48,5 +48,17 @@ describe("clockToFraction / fractionToClock / stepAtTime", () => {
     expect(stepAtTime(ends, 0.5)).toBe(0);
     expect(stepAtTime(ends, 0.51)).toBe(2);
     expect(stepAtTime(ends, 99)).toBe(3);
+  });
+});
+
+describe("labelledMarkers", () => {
+  it("labels markers at least gap apart, the rest glyph only", () => {
+    expect(labelledMarkers([{ at: 0.1 }, { at: 0.15 }, { at: 0.3 }, { at: 0.32 }, { at: 0.9 }], 0.12)).toEqual([true, false, true, false, true]);
+  });
+
+  it("lets a higher-priority marker take the spot", () => {
+    // the scored marker wins over a divergence right next to it
+    expect(labelledMarkers([{ at: 0.9 }, { at: 0.95, priority: 1 }], 0.12)).toEqual([false, true]);
+    expect(labelledMarkers([], 0.1)).toEqual([]);
   });
 });

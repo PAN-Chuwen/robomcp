@@ -69,3 +69,21 @@ export function fractionToClock(spans: Span[], f: number): number {
   }
   return spans[spans.length - 1].t1;
 }
+
+/**
+ * Which scrubber markers keep their text label: greedily left to right, a marker is labelled only when it is at
+ * least `gap` (a fraction of the scrubber) from the last labelled one, by priority first (the first labelled at a
+ * given spot wins). The rest keep only their glyph, so a run with many divergences does not print a pile of text.
+ */
+export function labelledMarkers(markers: { at: number; priority?: number }[], gap: number): boolean[] {
+  const order = markers.map((m, i) => ({ ...m, i })).sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0) || a.at - b.at);
+  const kept: number[] = [];
+  const out = markers.map(() => false);
+  for (const m of order) {
+    if (kept.every((x) => Math.abs(x - m.at) >= gap)) {
+      kept.push(m.at);
+      out[m.i] = true;
+    }
+  }
+  return out;
+}

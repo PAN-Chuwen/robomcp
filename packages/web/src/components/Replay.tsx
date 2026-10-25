@@ -11,7 +11,7 @@ import { type PoseTrack, tcpOffset } from "@/lib/poses";
 import { describeEvent, type SubtaskSpan, subtaskSpans, type Tone } from "@/lib/events";
 import { moveStep, type Run, type RunStep, type TimelineItem } from "@/lib/run";
 import { objectColour, objectTrails, sceneViewBox } from "@/lib/scene-geometry";
-import { clockToFraction, fractionToClock, type Span, stepAtTime, stepEnds, stepSpans } from "@/lib/timeline";
+import { clockToFraction, fractionToClock, labelledMarkers, type Span, stepAtTime, stepEnds, stepSpans } from "@/lib/timeline";
 
 const Scene3D = dynamic(() => import("@/components/replay3d/Scene3D"), {
   ssr: false,
@@ -387,6 +387,14 @@ function Transport({ steps, spans, current, onsetSteps, revealedSteps, belief, s
   scrubRef: RefObject<HTMLDivElement | null>;
 }) {
   const dragging = useRef(false);
+  // marker glyphs under the scrubber; text only where it fits (the first divergence, a catch and the scored step first)
+  const firstOnset = steps.findIndex((_, i) => onsetSteps.has(i));
+  const markers = steps.flatMap((s, i) =>
+    onsetSteps.has(i) || revealedSteps.has(i) || scored?.after === s.step
+      ? [{ i, at: spans[i].start + spans[i].width / 2, priority: i === firstOnset ? 3 : revealedSteps.has(i) ? 2 : scored?.after === s.step ? 1 : 0 }]
+      : [],
+  );
+  const withText = labelledMarkers(markers, 0.13);
   return (
     <div className="flex flex-col gap-2.5 border-t border-line px-4 py-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -459,16 +467,17 @@ function Transport({ steps, spans, current, onsetSteps, revealedSteps, belief, s
             );
           })}
         </div>
-        {steps.map((s, i) =>
-          onsetSteps.has(i) || revealedSteps.has(i) || scored?.after === s.step ? (
-            <span key={`m${i}`} className="pointer-events-none absolute bottom-0 -translate-x-1/2 font-mono text-[9.5px] leading-none"
-              style={{ left: `${(spans[i].start + spans[i].width / 2) * 100}%` }}>
-              {onsetSteps.has(i) ? <span className="text-bad">▲ diverges</span>
-                : revealedSteps.has(i) ? <span className="text-accent">◆ caught</span>
-                : <span className="text-muted">● scored</span>}
+        {markers.map(({ i, at }, k) => {
+          const text = withText[k];
+          return (
+            <span key={`m${i}`} className="pointer-events-none absolute bottom-0 -translate-x-1/2 font-mono text-[9.5px] leading-none whitespace-nowrap"
+              style={{ left: `${at * 100}%` }}>
+              {onsetSteps.has(i) ? <span className="text-bad">▲{text && " diverges"}</span>
+                : revealedSteps.has(i) ? <span className="text-accent">◆{text && " caught"}</span>
+                : <span className="text-muted">●{text && " scored"}</span>}
             </span>
-          ) : null,
-        )}
+          );
+        })}
         <div ref={playhead} className="pointer-events-none absolute top-0 h-7 w-0.5 -translate-x-1/2 rounded-full bg-accent shadow-[0_0_0_2px_var(--panel)]" />
       </div>
     </div>
