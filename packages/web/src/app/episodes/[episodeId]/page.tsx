@@ -90,8 +90,8 @@ export default async function EpisodePage({ params }: PageProps<"/episodes/[epis
             {s && <span className="chip">mode {s.mode}</span>}
             {s?.model && <span className="chip">{s.model}</span>}
             {s && <span className="chip">slip {s.slip}{s.slip_mode ? ` · ${s.slip_mode}` : ""}</span>}
-            <span className="chip">perception {run.header?.perception ?? "?"}</span>
-            <span className="chip">MuJoCo {run.header?.mujoco ?? s?.mujoco ?? "?"}</span>
+            {run.header?.perception && <span className="chip">perception {run.header.perception}</span>}
+            {(run.header?.mujoco ?? s?.mujoco) && <span className="chip">MuJoCo {run.header?.mujoco ?? s?.mujoco}</span>}
             {poses && <span className="chip">3D · {poses.times.length} frames</span>}
           </div>
         </header>
@@ -129,10 +129,13 @@ export default async function EpisodePage({ params }: PageProps<"/episodes/[epis
 
         {trace === null && log === null ? (
           <div className="pane grid place-items-center gap-1 px-6 py-16 text-center">
-            <p className="text-[15px] font-medium">Nothing to replay yet</p>
+            <p className="text-[15px] font-medium">{waiting ? "Nothing to replay yet" : "Nothing to replay"}</p>
             <p className="max-w-md text-sm text-muted">
-              This episode is {ep.status}. Its trace and episode log are uploaded when it finishes
-              {waiting ? "; this page checks every few seconds until then." : "."}
+              {waiting
+                ? `This episode is ${ep.status}. Its trace and episode log are uploaded when it finishes; this page checks every few seconds until then.`
+                : ep.status === "error"
+                  ? "The episode errored before it uploaded a trace or an episode log, so there is no run to step through."
+                  : "No trace or episode log was uploaded for this episode."}
             </p>
           </div>
         ) : (
