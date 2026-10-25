@@ -145,7 +145,8 @@ class HarnessRunner:
             log_uri = self.store.put(f"{prefix}/{Path(res.episode_log).name}", Path(res.episode_log))
         u = harness.llm.usage
         metrics = {
-            "tool_calls": res.tool_calls, "verifier_rounds": res.verifier_rounds, "model_calls": u.calls,
+            "tool_calls": res.tool_calls, "verifier_rounds": res.verifier_rounds, "think_calls": res.think_calls,
+            "model_calls": u.calls,
             "prompt_tokens": u.prompt, "cache_hit_tokens": u.cache_hit, "seconds": res.seconds,
             **env_metrics(log), "model": harness.llm.model, "fingerprint": log[0].get("fingerprint"),
         }
