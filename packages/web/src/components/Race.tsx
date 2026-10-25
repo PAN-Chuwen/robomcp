@@ -200,14 +200,14 @@ export function Race({ panels }: { panels: RacePanel[] }) {
       <div className="grid gap-3 md:grid-cols-2">
         {panels.map((p, i) => (
           <Panel key={p.id} panel={p} letter={LETTERS[i]} at={at[i]} rank={order.indexOf(i)} lanes={order.length}
-            clock={clock} view={view} dark={dark} webgl={webgl} />
+            clock={clock} view={view} dark={dark} webgl={webgl} playing={playing} />
         ))}
       </div>
     </div>
   );
 }
 
-const Panel = memo(function Panel({ panel: p, letter, at, rank, lanes, clock, view, dark, webgl }: {
+const Panel = memo(function Panel({ panel: p, letter, at, rank, lanes, clock, view, dark, webgl, playing }: {
   panel: RacePanel;
   letter: string;
   at: At;
@@ -217,6 +217,7 @@ const Panel = memo(function Panel({ panel: p, letter, at, rank, lanes, clock, vi
   view: CameraView;
   dark: boolean;
   webgl: boolean;
+  playing: boolean;
 }) {
   const [problem, setProblem] = useState<string | null>(null);
   const step = p.lane && at && at.index >= 0 ? p.lane.steps[at.index] : null;
@@ -240,7 +241,8 @@ const Panel = memo(function Panel({ panel: p, letter, at, rank, lanes, clock, vi
         {!p.lane ? (
           <div className="grid size-full min-h-[220px] place-items-center px-6 text-center text-sm text-muted">{p.note ?? "Nothing to replay."}</div>
         ) : show3d ? (
-          <Scene3D track={p.poses!} clock={clock} ghosts={step?.ghosts ?? []} tcp={p.tcp} view={view} dark={dark} onError={setProblem} lite />
+          <Scene3D track={p.poses!} clock={clock} ghosts={step?.ghosts ?? []} tcp={p.tcp} view={view} dark={dark} onError={setProblem} lite
+            dpr={playing ? 1 : [1, 1.5]} />
         ) : step && p.lane.box ? (
           <div className="px-2 pt-10 pb-12">
             <SceneView truth={step.truth} diff={step.diff} box={p.lane.box} belief={step.belief} className="max-h-[300px]" />

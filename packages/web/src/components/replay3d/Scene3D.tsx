@@ -44,6 +44,8 @@ interface Props {
    * change settles, at a capped pixel ratio, with a lighter stage. Default: render every frame at up to 2×.
    */
   lite?: boolean;
+  /** Pixel ratio override, e.g. 1 while several canvases play at once. */
+  dpr?: number | [number, number];
 }
 
 /** MuJoCo world (z up) → three.js world (y up): the root group is rotated by −90° about x. */
@@ -316,7 +318,7 @@ export default function Scene3D(props: Props) {
   return (
     <div className="relative size-full">
       <Canvas
-        dpr={props.lite ? [1, 1.5] : [1, 2]}
+        dpr={props.dpr ?? (props.lite ? [1, 1.5] : [1, 2])}
         frameloop={props.lite ? "demand" : "always"}
         gl={{ antialias: true, alpha: true, powerPreference: "high-performance" }}
         camera={{ fov: 30, near: 0.01, far: 20, position: toThree(PRESETS.overview.pos).toArray() }}
