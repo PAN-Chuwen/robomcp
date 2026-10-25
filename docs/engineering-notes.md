@@ -361,7 +361,23 @@ sim worker 每个 episode 一个进程，环境通过 MCP 对外，外部 agent 
   - bare 失败；bare + reobserve 成功，verifier 调用次数为 0。也就是说，"再看一眼"不一定要额外的 LLM 校验。
   - guided 模式下，失败的工具结果里带了提示，成功的没有。
   - 测试：platform 89 个，robomcp 35 个，全部通过。
-  - 真实模型的消融实验结果出来后补进本条。
+- **真实模型的消融**（gemini-flash-latest，3 个 seed × 5 个任务，每格 15 集；提示词已改，所以理想和延迟两种设置都重跑了）：
+
+  | 配置 | 理想 | 延迟打滑 | 每集平均 prompt token（延迟） | 装箱（彩色相机） | 每集平均 token（装箱） |
+  |---|---|---|---|---|---|
+  | bare | 15/15 | 8/15 | 14.9k | 15/15 | 24.2k |
+  | bare + reobserve | — | **15/15** | **26.2k** | 15/15 | 33.0k |
+  | bare + guided | — | — | — | 15/15 | 32.2k |
+  | bare + reobserve + guided | — | — | — | 15/15 | 42.3k |
+  | verify | 15/15 | 15/15 | 35.9k | 15/15 | 39.2k |
+  | plan | 15/15 | 15/15 | 32.7k | **13/15** | 46.1k |
+
+  - **延迟打滑**：bare 对 bare + reobserve，7 对不一致的配对全部偏向 reobserve，McNemar 精确检验 p = 0.016。reobserve 达到了和 verifier 一样的 15/15，token 却比 verify 少 27%（26.2k 对 35.9k）。也就是说，"完成前再看一眼"就能拿到 verifier 带来的大部分可靠性，不需要额外的 LLM 判断。
+  - **装箱**：bare 已经 15/15，模型自己就能从 blocked、unreachable、grasp_missed 里恢复过来，其他部件只增加了 token 开销。这个场景还不够难，分不出不同的 harness。
+  - **plan 反而失败了 2 次**：
+    - 一次是肥皂第 4 次居然抓起来了（摩擦 0.08 偶尔也能抓住），放进箱子后又滑了出去。agent 只在文字里解释了原因，没有调用 `report_infeasible`，verifier 却根据这段解释判了通过。这说明 verifier 会相信执行者的说法。
+    - 另一次是肥皂被误判为已在箱中（已知的颜色问题），接着 `place_in_tray` 算出了一个 578 mm 外的目标（夹持偏移补偿出了错），最后箱子装满，罐子被挤到了够不到的地方。
+  - 第 18 条的 3D 回放现在会按 episode 记录的场景加载对应的模型（`25a3a16`、`7746838`），装箱的回放也能看。
 
 ## 面试可能问到的
 
