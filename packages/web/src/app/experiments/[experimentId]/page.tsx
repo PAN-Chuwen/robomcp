@@ -197,7 +197,7 @@ export default async function ExperimentPage({ params, searchParams }: PageProps
               <span>Reliability · pass^k</span>
               <span className="pane-note">all k repeats succeed</span>
             </h2>
-            {passK.length > 0 ? (
+            {e.repeats > 1 && passK.length > 0 ? (
               <div className="flex flex-col gap-2 px-4 py-3">
                 <PassKCurve passK={r.pass_k} />
                 <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">

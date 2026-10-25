@@ -45,7 +45,8 @@ export function PassKCurve({ passK }: { passK: { k: number; value: number; group
           <circle cx={x(p.k)} cy={y(p.value)} r={4.5} fill="var(--accent)" stroke="var(--panel)" strokeWidth={2}>
             <title>{`pass^${p.k} = ${pct(p.value, 1)} over ${p.groups} (task, seed) groups; independent trials would give ${pct(p.independent, 1)}`}</title>
           </circle>
-          <text x={x(p.k) + (p.k === maxK ? 8 : 0)} y={y(p.value) - 9} textAnchor={p.k === maxK ? "start" : "middle"}
+          {/* k = 1 sits on the y axis: its label goes right of the point, clear of the tick labels */}
+          <text x={x(p.k) + (p.k === maxK || p.k === 1 ? 8 : 0)} y={y(p.value) - 9} textAnchor={p.k === maxK || p.k === 1 ? "start" : "middle"}
             fontSize={11} fontWeight={600} fill="var(--fg)" fontFamily="var(--mono)">
             {pct(p.value)}
           </text>
