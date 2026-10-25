@@ -70,18 +70,35 @@ packages/
 └── web/                            # robomcp-web: Next.js 16 (App Router) + TypeScript + Tailwind 4; BFF over the API
     ├── AGENTS.md                   # Next.js 16 agent rules (written by `next dev`; read node_modules/next/dist/docs)
     ├── scripts/gen-api.sh          # npm run gen:api: OpenAPI from create_app() → src/lib/api/{openapi.json,schema.d.ts}
-    ├── scripts/screenshots.mjs     # npm run screenshots: sign in, capture pages at desktop / phone (playwright-core)
+    ├── scripts/screenshots.mjs     # npm run screenshots: capture pages at desktop / phone, dark / light (playwright-core,
+    │                               #   WebGL via SwiftShader); dev key or sign-in; EPISODE_URL / ONLY to narrow
+    ├── public/model/               # gitignored: scene.json + meshes.bin for the 3D replay (npm run gen:model, run by predev)
     └── src/
         ├── proxy.ts                # no session cookie → /sign-in?next=…
         ├── app/                    # / (projects), projects/[projectId], experiments/[experimentId], compare,
-        │                           #   episodes/[episodeId] (replay), sign-in; auth/sign-in + auth/sign-out route handlers
-        ├── components/             # IntervalBar/Tally, TallyTable, ExperimentTable, AutoRefresh, Replay, SceneView, …
+        │                           #   episodes/[episodeId] (replay), sign-in; auth/sign-in + auth/sign-out route handlers;
+        │                           #   loading / not-found / error; icon.svg
+        │   └── @sidebar/           # parallel-route slot mirroring the pages: resolves the current project server-side
+        ├── components/
+        │   ├── Sidebar.tsx, Crumbs.tsx (TopBar, PageBody), Logo.tsx, StatusBadge.tsx, AutoRefresh.tsx, Skeletons.tsx
+        │   ├── ForestPlot.tsx      # rate + Wilson 95% on one shared axis (HTML, percent-positioned)
+        │   ├── OutcomeGrid.tsx, PassKCurve.tsx, StatusBar.tsx, ExperimentTable.tsx (forest of experiments, tick two)
+        │   ├── Replay.tsx          # playback clock, scrubber, belief panel, agent timeline; 3D hero or top-down
+        │   ├── SceneView.tsx       # top-down SVG: truth, trails, belief ghosts
+        │   └── replay3d/           # Scene3D.tsx (react-three-fiber, loaded with ssr: false), buildModel.ts (merged geometry)
         └── lib/
-            ├── api/                # schema.d.ts (generated), server.ts (openapi-fetch client, key from cookie, unwrap)
+            ├── api/                # schema.d.ts (generated), server.ts (openapi-fetch client, key from cookie, unwrap),
+            │                       #   queries.ts (per-request cached reads)
             ├── run.ts              # parse trace v3 + episode log, join by step
             ├── diff.ts             # observation vs truth per step (>1 mm, in_tray, holding, blocked)
+            ├── belief.ts           # belief carry-forward: last observation a model read vs later truth; divergences,
+            │                       #   reveals (a verifier read catching a slip)
+            ├── poses.ts            # pose track: parse, downsample (server), playback clock, interpolation, TCP offset
+            ├── timeline.ts         # scrubber spans sized by call duration, clock ↔ fraction
+            ├── model.ts            # scene.json / meshes.bin parsing for the 3D replay
+            ├── chart.ts, outcomes.ts, mosaic.ts, metrics.ts  # chart scales, outcome grid, 2×2 mosaic, metric summaries
             ├── interval.ts, scene-geometry.ts, compare.ts, format.ts, labels.ts, auth-helpers.ts
-            └── *.test.ts, fixtures/  # vitest; fixtures are a real bare-mode run (trace + episode log)
+            └── *.test.ts, fixtures/  # vitest; fixtures: a bare-mode delayed slip (no poses), a plan-mode run with poses
 ```
 
 Runtime output goes to `out/` (gitignored): `out/traces/*.jsonl`, `out/eval-*.json`, `out/traces/*.env.jsonl`, `out/live/frame.jpg`, `out/replays/<trace>/`.
