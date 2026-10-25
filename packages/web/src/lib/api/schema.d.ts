@@ -493,6 +493,53 @@ export interface components {
              */
             value: number;
         };
+        /**
+         * Perturbations
+         * @description Environment failure injection for a task (belongs to the scenario, not the agent).
+         */
+        Perturbations: {
+            /**
+             * Depth Noise M
+             * @description per-pixel depth noise (std, metres)
+             * @default 0
+             */
+            depth_noise_m: number;
+            /**
+             * Extrinsic
+             * @description camera calibration error: dx dy dz (m), yaw (deg)
+             * @default [
+             *       0,
+             *       0,
+             *       0,
+             *       0
+             *     ]
+             */
+            extrinsic: [
+                number,
+                number,
+                number,
+                number
+            ];
+            /**
+             * Perception
+             * @description where object positions come from: ground truth or the top RGB-D camera
+             * @default oracle
+             * @enum {string}
+             */
+            perception: "oracle" | "seg-depth" | "colour-depth";
+            /**
+             * Slip
+             * @description probability a placed object bounces out
+             * @default 0
+             */
+            slip: number;
+            /**
+             * Slip Mode
+             * @default immediate
+             * @enum {string}
+             */
+            slip_mode: "immediate" | "delayed";
+        };
         /** ProjectCreate */
         ProjectCreate: {
             /** Name */
@@ -589,12 +636,20 @@ export interface components {
         /**
          * TaskSpec
          * @description A task in a suite. `key` identifies it within the suite; other fields pass through to the runner.
+         *
+         *     Validated here so a bad suite fails at creation, not in a worker that would retry it max_attempts times.
          */
         TaskSpec: {
+            /**
+             * Check
+             * @description built-in scene check; defaults to `key`
+             */
+            check?: string | null;
             /** Goal */
             goal?: string | null;
             /** Key */
             key: string;
+            perturbations?: components["schemas"]["Perturbations"] | null;
         } & {
             [key: string]: unknown;
         };

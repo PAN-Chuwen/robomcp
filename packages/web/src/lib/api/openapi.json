@@ -560,6 +560,77 @@
         "title": "PassK",
         "type": "object"
       },
+      "Perturbations": {
+        "additionalProperties": false,
+        "description": "Environment failure injection for a task (belongs to the scenario, not the agent).",
+        "properties": {
+          "depth_noise_m": {
+            "default": 0.0,
+            "description": "per-pixel depth noise (std, metres)",
+            "maximum": 0.02,
+            "minimum": 0.0,
+            "title": "Depth Noise M",
+            "type": "number"
+          },
+          "extrinsic": {
+            "default": [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "description": "camera calibration error: dx dy dz (m), yaw (deg)",
+            "maxItems": 4,
+            "minItems": 4,
+            "prefixItems": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "title": "Extrinsic",
+            "type": "array"
+          },
+          "perception": {
+            "default": "oracle",
+            "description": "where object positions come from: ground truth or the top RGB-D camera",
+            "enum": [
+              "oracle",
+              "seg-depth",
+              "colour-depth"
+            ],
+            "title": "Perception",
+            "type": "string"
+          },
+          "slip": {
+            "default": 0.0,
+            "description": "probability a placed object bounces out",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Slip",
+            "type": "number"
+          },
+          "slip_mode": {
+            "default": "immediate",
+            "enum": [
+              "immediate",
+              "delayed"
+            ],
+            "title": "Slip Mode",
+            "type": "string"
+          }
+        },
+        "title": "Perturbations",
+        "type": "object"
+      },
       "ProjectCreate": {
         "properties": {
           "name": {
@@ -777,8 +848,20 @@
       },
       "TaskSpec": {
         "additionalProperties": true,
-        "description": "A task in a suite. `key` identifies it within the suite; other fields pass through to the runner.",
+        "description": "A task in a suite. `key` identifies it within the suite; other fields pass through to the runner.\n\nValidated here so a bad suite fails at creation, not in a worker that would retry it max_attempts times.",
         "properties": {
+          "check": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "built-in scene check; defaults to `key`",
+            "title": "Check"
+          },
           "goal": {
             "anyOf": [
               {
@@ -796,6 +879,16 @@
             "pattern": "^[A-Za-z0-9_.\\-]+$",
             "title": "Key",
             "type": "string"
+          },
+          "perturbations": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Perturbations"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
