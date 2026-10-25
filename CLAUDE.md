@@ -29,6 +29,7 @@ robomcp/
     ├── perception.py               # Perception seam: where object position estimates come from (oracle now)
     ├── server.py                   # MCP server (MCPServer, stdio): 11 async tools; writes the episode log
     ├── safety.py                   # deterministic gate on move_to / place_at coordinates
+    ├── scene_export.py             # visual geometry (scene.json + meshes.bin) for the web 3D replay
     ├── model/                      # SO-101 MJCF + STL meshes (MuJoCo Menagerie, Apache-2.0) + scene.xml
     └── agent/
         ├── llm.py                  # OpenAI-compatible client (DeepSeek / Gemini), token + cache accounting
@@ -144,7 +145,8 @@ API key: `DEEPSEEK_API_KEY` or `GEMINI_API_KEY` in `.env` (gitignored); on macOS
 
 ## Notes for AI assistants
 
-- A run is a trace v3 (`<run>.jsonl`, agent side; each robot call carries its `step`) plus the environment's episode log (`<run>.env.jsonl`, observation + ground truth per call, written by the server when `ROBOMCP_EPISODE_LOG` is set). Every robot call in the harness must go through `Harness._call`, or step numbers stop matching.
+- A run is a trace v3 (`<run>.jsonl`, agent side; each robot call carries its `step`) plus the environment's episode log (`<run>.env.jsonl`, observation + ground truth per call, written by the server when `ROBOMCP_EPISODE_LOG` is set). Each step record also carries `poses`: 25 Hz frames of every
+  body's world pose during that call (`pose_bodies` in the header), which the 3D replay animates. Every robot call in the harness must go through `Harness._call`, or step numbers stop matching.
 - Tools return observations (`sim.observe()`); ground truth (`sim.truth()`) is only for scoring, replay and failure injection. Skills aim at `perceived_state`, never `object_state`.
 - MuJoCo rendering must run on the main thread: keep MCP tools `async`. Sync tools run in worker threads and rendering hangs.
 - MCP SDK v2 exposes tool schemas as `input_schema` (not `inputSchema`).
