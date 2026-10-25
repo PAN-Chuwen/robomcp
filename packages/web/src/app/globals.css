@@ -213,3 +213,10 @@
     grid-template-columns: 248px minmax(0, 1fr);
   }
 }
+
+/* The replay viewer: a soft studio backdrop the 3D canvas (transparent) sits on. */
+.viewer-bg {
+  background:
+    radial-gradient(120% 90% at 50% 0%, color-mix(in oklab, var(--panel) 92%, var(--accent) 8%) 0%, transparent 60%),
+    linear-gradient(180deg, var(--panel) 0%, var(--subtle) 100%);
+}
