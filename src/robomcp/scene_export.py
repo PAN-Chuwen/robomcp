@@ -5,7 +5,7 @@ The episode log records world poses of bodies (`pose_bodies`); this writes what 
 then uint32 faces per mesh). Meshes come from the compiled model, which MuJoCo has already scaled and
 re-centred, so geom poses here line up with the logged body poses exactly.
 
-    uv run python -m robomcp.scene_export packages/web/public/model
+    uv run python -m robomcp.scene_export packages/web/public/model    # one folder per scene: model/<scene>/
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from pathlib import Path
 import mujoco
 import numpy as np
 
-from robomcp.sim import MODEL_DIR
+from robomcp.sim import MODEL_DIR, SCENES
 
 COLLISION_GROUPS = (3, 4)  # so101.xml puts collision-only geoms in groups 3 and 4
 GEOM_TYPES = {int(t): name for t, name in (
@@ -31,8 +31,8 @@ def _r(a) -> list[float]:
     return [round(float(v), 6) for v in a]
 
 
-def export(out_dir: Path) -> dict:
-    model = mujoco.MjModel.from_xml_path(str(MODEL_DIR / "scene.xml"))
+def export(out_dir: Path, scene: str = "tabletop") -> dict:
+    model = mujoco.MjModel.from_xml_path(str(MODEL_DIR / SCENES[scene]))
     blob, meshes = bytearray(), {}
 
     def mesh_ref(mesh_id: int) -> int:
@@ -72,8 +72,10 @@ def export(out_dir: Path) -> dict:
 
 
 if __name__ == "__main__":
-    out = Path(sys.argv[1] if len(sys.argv) > 1 else "out/scene")
-    m = export(out)
-    tris = sum(x["faces"] for x in m["meshes"])
-    print(f"{out}: {len(m['bodies'])} bodies, {len(m['meshes'])} meshes, {tris} triangles, "
-          f"{(out / 'meshes.bin').stat().st_size / 1e6:.1f} MB")
+    root = Path(sys.argv[1] if len(sys.argv) > 1 else "out/scene")
+    for name in SCENES:
+        out = root / name
+        m = export(out, name)
+        tris = sum(x["faces"] for x in m["meshes"])
+        print(f"{out}: {len(m['bodies'])} bodies, {len(m['meshes'])} meshes, {tris} triangles, "
+              f"{(out / 'meshes.bin').stat().st_size / 1e6:.1f} MB")
