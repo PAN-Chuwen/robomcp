@@ -471,10 +471,13 @@ class TabletopSim:
         tray = self.data.xpos[self.model.body(TRAY_NAME).id]
         adr = self.model.joint(self.model.body(name).jntadr[0]).qposadr[0]
         others = [self.object_state(n).position for n in self.objects if n != name]
+        # 7 cm past the tray centre: just outside the 8 cm tray, as before (old episodes replay the same); for a
+        # wider tote, 3 cm past its wall (at its centre + 7 cm the 14 cm tote's wall is where the item landed).
+        x = tray[0] + max(0.07, self.tray_half + 0.03)
         y = tray[1] - 0.02
-        while any(np.hypot(tray[0] + 0.07 - p[0], y - p[1]) < 0.03 for p in others):
+        while any(np.hypot(x - p[0], y - p[1]) < 0.03 for p in others):
             y -= 0.035
-        self.data.qpos[adr : adr + 7] = [tray[0] + 0.07, y, self.half_height(name), 1, 0, 0, 0]
+        self.data.qpos[adr : adr + 7] = [x, y, self.half_height(name), 1, 0, 0, 0]
         self.data.qvel[self.model.joint(self.model.body(name).jntadr[0]).dofadr[0] : ][:6] = 0
         mujoco.mj_forward(self.model, self.data)
         self._settle(60)

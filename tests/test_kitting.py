@@ -86,3 +86,6 @@ def test_the_coworker_takes_the_first_packed_item_out_after_the_nth_placement(ki
     after = _call("get_scene")  # the co-worker acts before the next call
     assert {o["name"] for o in after["objects"] if o["in_tray"]} == {"green_cube"}
     assert kitting.take_events()["coworker_moved"] == "red_cube"
+    red = kitting.object_state("red_cube").position
+    tray = kitting.model.body("tray").pos
+    assert red[0] - tray[0] > kitting.tray_half + 0.02  # set down clear of the tote wall, not against it
