@@ -5,6 +5,7 @@
 // trace carry `step`, the index of the matching episode-log record, which is how the two are joined.
 
 import { diffObservation, type Scene, type StepDiff } from "./diff";
+import { harnessText } from "./labels";
 
 export interface JsonlResult {
   records: unknown[];
@@ -43,9 +44,52 @@ export interface StartEvent {
   mujoco: string | null;
   trace_version: number;
 }
+/** What a subtask must leave true (hierarchical harness): objects that must / must not end up in the tote. */
+export interface Expect {
+  in_tray: string[];
+  not_in_tray: string[];
+}
 export interface PlanEvent {
   kind: "plan";
-  plan: { feasible?: boolean; reason?: string; steps?: string[] };
+  /** Flat planner: feasible / reason / steps. Hierarchical planner: subtasks with postconditions, infeasible items. */
+  plan: {
+    feasible?: boolean;
+    reason?: string;
+    steps?: string[];
+    subtasks?: { goal: string; expect: Expect }[];
+    infeasible?: { item: string; reason: string }[];
+  };
+  /** Hierarchical re-plans after a reflector verdict: 1, 2, …; null for the first plan. */
+  replan: number | null;
+}
+export interface SubtaskEvent {
+  kind: "subtask";
+  goal: string;
+  expect: Expect;
+  attempt: number;
+}
+export interface CheckEvent {
+  kind: "check";
+  goal: string;
+  passed: boolean;
+  missing: string[];
+}
+export interface ReflectEvent {
+  kind: "reflect";
+  verdict: { cause: string | null; action: string | null; advice: string | null; item: string | null };
+  attempt: number | null;
+}
+export interface ThinkEvent {
+  kind: "think";
+  tool: string;
+  question: string;
+  answer: string;
+}
+export interface ReobserveEvent {
+  kind: "reobserve";
+  round: number | null;
+  /** What changed since the last observation; null when the harness did not report it. */
+  changes: string[] | null;
 }
 export interface ToolEvent {
   kind: "tool";
@@ -67,6 +111,8 @@ export interface SayEvent {
 export interface VerifyEvent {
   kind: "verify";
   verdict: { passed: boolean; reason: string };
+  /** The condition the orchestrator asked the verifier to check; null for the end-of-run verifier. */
+  condition: string | null;
 }
 export interface ScoredStepsEvent {
   kind: "scored_steps";
@@ -92,6 +138,11 @@ export interface OtherEvent {
 export type TraceEvent =
   | StartEvent
   | PlanEvent
+  | SubtaskEvent
+  | CheckEvent
+  | ReflectEvent
+  | ThinkEvent
+  | ReobserveEvent
   | ToolEvent
   | HarnessCallEvent
   | SayEvent
@@ -104,6 +155,23 @@ const isObj = (v: unknown): v is Args => typeof v === "object" && v !== null && 
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
 const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
 const args = (v: unknown): Args => (isObj(v) ? v : {});
+const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+const expectOf = (v: unknown): Expect => (isObj(v) ? { in_tray: strings(v.in_tray), not_in_tray: strings(v.not_in_tray) } : { in_tray: [], not_in_tray: [] });
+
+function planOf(v: unknown): PlanEvent["plan"] {
+  if (!isObj(v)) return {};
+  const plan: PlanEvent["plan"] = {};
+  if (typeof v.feasible === "boolean") plan.feasible = v.feasible;
+  if (typeof v.reason === "string") plan.reason = v.reason;
+  if (Array.isArray(v.steps)) plan.steps = v.steps.map((x) => (typeof x === "string" ? x : JSON.stringify(x)));
+  if (Array.isArray(v.subtasks)) {
+    plan.subtasks = v.subtasks.filter(isObj).map((t) => ({ goal: str(t.goal) ?? "?", expect: expectOf(t.expect) }));
+  }
+  if (Array.isArray(v.infeasible)) {
+    plan.infeasible = v.infeasible.filter(isObj).map((t) => ({ item: str(t.item) ?? "?", reason: str(t.reason) ?? "" }));
+  }
+  return plan;
+}
 
 /** Normalise one trace record; throws on a record that claims a known kind but lacks its required fields. */
 export function toTraceEvent(r: unknown): TraceEvent {
@@ -124,18 +192,34 @@ export function toTraceEvent(r: unknown): TraceEvent {
         trace_version: num(r.trace_version) ?? 1,
       };
     case "plan":
-      return { kind: "plan", plan: isObj(r.plan) ? (r.plan as PlanEvent["plan"]) : {} };
+      return { kind: "plan", plan: planOf(r.plan), replan: num(r.replan) };
+    case "subtask":
+      return { kind: "subtask", goal: str(r.goal) ?? "?", expect: expectOf(r.expect), attempt: num(r.attempt) ?? 1 };
+    case "check":
+      return { kind: "check", goal: harnessText(str(r.goal) ?? "?"), passed: r.passed === true, missing: strings(r.missing).map(harnessText) };
+    case "reflect": {
+      const v = isObj(r.verdict) ? r.verdict : {};
+      return {
+        kind: "reflect",
+        verdict: { cause: str(v.cause), action: str(v.action), advice: str(v.advice), item: str(v.item) },
+        attempt: num(r.attempt),
+      };
+    }
+    case "think":
+      return { kind: "think", tool: str(r.tool) ?? "?", question: str(r.question) ?? "", answer: str(r.answer) ?? "" };
+    case "reobserve":
+      return { kind: "reobserve", round: num(r.round), changes: Array.isArray(r.changes) ? strings(r.changes).map(harnessText) : null };
     case "tool":
     case "harness_call":
       if (step === null) throw new Error(`${r.kind} event without step`);
       return r.kind === "tool"
-        ? { kind: "tool", name: str(r.name) ?? "?", args: args(r.args), summary: str(r.summary) ?? "", step }
+        ? { kind: "tool", name: str(r.name) ?? "?", args: args(r.args), summary: harnessText(str(r.summary) ?? ""), step }
         : { kind: "harness_call", name: str(r.name) ?? "?", args: args(r.args), step };
     case "say":
       return { kind: "say", text: str(r.text) ?? "" };
     case "verify": {
       const v = isObj(r.verdict) ? r.verdict : {};
-      return { kind: "verify", verdict: { passed: v.passed === true, reason: str(v.reason) ?? "" } };
+      return { kind: "verify", verdict: { passed: v.passed === true, reason: str(v.reason) ?? "" }, condition: str(r.condition) };
     }
     case "scored_steps": {
       const before = num(r.before), after = num(r.after);
@@ -145,7 +229,7 @@ export function toTraceEvent(r: unknown): TraceEvent {
     case "done":
       return {
         kind: "done",
-        final: str(r.final) ?? "",
+        final: harnessText(str(r.final) ?? ""),
         tool_calls: num(r.tool_calls),
         model_calls: num(r.model_calls),
         seconds: num(r.seconds),
