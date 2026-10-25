@@ -14,7 +14,7 @@ import mujoco
 import numpy as np
 from PIL import Image
 
-from robomcp.perception import OraclePerception, Perception
+from robomcp.perception import Perception, make_perception
 
 MODEL_DIR = Path(__file__).parent / "model"
 ARM_JOINTS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll"]
@@ -24,6 +24,8 @@ GRIPPER_RELEASE = 0.3  # partial opening used to let go of a placed object
 # Closing on a 24 mm cube stalls the jaw near +0.08 rad; on nothing it reaches GRIPPER_CLOSED (scripts/probe_gripper.py).
 GRIPPER_HOLDING_MIN = GRIPPER_CLOSED + 0.1
 HOME_Q = np.array([0.0, -1.2, 1.1, 1.3, 0.0])
+# Arm raised upright over its base: hides none of the workspace from the top camera (home hides 8 of 100 points).
+LOOK_Q = np.array([0.0, -1.7, 0.2, 0.0, 0.0])
 APPROACH_HEIGHT = 0.07  # hover height above a target before descending
 TRAY_NAME = "tray"
 # Placement slots inside the 8 x 8 cm tray (offsets from its centre), diagonal pairs first so the
@@ -87,7 +89,11 @@ class TabletopSim:
         # "delayed": it rolls off after the skill has returned, so the returned scene is stale.
         self.slip_mode = os.environ.get("ROBOMCP_SLIP_MODE", "immediate")
         self._pending_bounce: str | None = None
-        self.perception: Perception = OraclePerception()
+        extrinsic = os.environ.get("ROBOMCP_EXTRINSIC")
+        self.perception: Perception = make_perception(
+            os.environ.get("ROBOMCP_PERCEPTION", "oracle"), float(os.environ.get("ROBOMCP_DEPTH_NOISE_M", "0") or 0),
+            tuple(float(v) for v in extrinsic.split(",")) if extrinsic else (0.0, 0.0, 0.0, 0.0))  # type: ignore[arg-type]
+        self._seen: dict[str, np.ndarray] = {}  # last position perception reported for each object
         # Pose track for 3D replay: world pose of every body, sampled while the sim steps. None = not tracking.
         self.pose_bodies = [self.model.body(i).name for i in range(1, self.model.nbody)]
         self._pose_frames: list[list[float]] | None = None
@@ -110,6 +116,8 @@ class TabletopSim:
         self._rng = random.Random(seed)
         self._pending_bounce = None
         self._touch_ok = None
+        self._seen.clear()
+        self.perception.reset(seed)
         mujoco.mj_resetData(self.model, self.data)
         self.data.qpos[self._arm_qadr] = HOME_Q
         self.data.qpos[self._grip_qadr] = GRIPPER_OPEN
@@ -136,12 +144,22 @@ class TabletopSim:
             raise SkillError(f"unknown object '{name}', known: {self.objects}", "unknown_object")
         return self._state(name, self.data.xpos[self.model.body(name).id])
 
-    def perceived_state(self, name: str) -> ObjectState:
-        """What perception estimates; skills aim at this, so perception error becomes execution error."""
+    def _detect(self) -> dict[str, np.ndarray]:
         seen = self.perception.detect(self)
-        if name not in seen:
+        self._seen.update(seen)
+        return seen
+
+    def perceived_state(self, name: str) -> ObjectState:
+        """What perception estimates; skills aim at this, so perception error becomes execution error.
+
+        An object hidden right now (under the arm) is taken from where perception last saw it, as a real
+        pipeline plans from its latest observation; it may have moved since."""
+        if name not in self.objects:
+            raise SkillError(f"unknown object '{name}', known: {self.objects}", "unknown_object")
+        seen = self._detect()
+        if name not in seen and name not in self._seen:
             raise SkillError(f"no object '{name}' detected, detected: {sorted(seen)}", "not_detected")
-        return self._state(name, seen[name])
+        return self._state(name, seen.get(name, self._seen.get(name)))
 
     def _scene(self, states: list[ObjectState], holding: str | bool | None) -> dict:
         tray = self.data.xpos[self.model.body(TRAY_NAME).id]
@@ -160,9 +178,15 @@ class TabletopSim:
         }
 
     def observe(self) -> dict:
-        """The agent's view: perceived objects and proprioception (holding is a bool: the gripper cannot tell what)."""
-        seen = self.perception.detect(self)
-        return self._scene([self._state(n, p) for n, p in seen.items()], self.gripper_holding())
+        """The agent's view: what perception sees now, and proprioception (holding is a bool: the gripper cannot
+        tell what). Objects the camera cannot see are absent; camera modes add each object's visible fraction."""
+        seen = self._detect()
+        scene = self._scene([self._state(n, p) for n, p in seen.items()], self.gripper_holding())
+        details = getattr(self.perception, "last", {})
+        for o in scene["objects"]:
+            if o["name"] in details:
+                o["visible_fraction"] = details[o["name"]].visible_fraction
+        return scene
 
     def truth(self) -> dict:
         """The true scene, same shape as observe(); holding names the object."""
@@ -320,6 +344,10 @@ class TabletopSim:
 
     def go_home(self) -> None:
         self._move_joints(HOME_Q, 1.2)
+
+    def look_pose(self) -> None:
+        """Raise the arm out of the top camera's view (keeps holding whatever it holds)."""
+        self._move_joints(LOOK_Q, 1.2)
 
     # ----------------------------------------------------------------- skills
 

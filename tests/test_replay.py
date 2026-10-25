@@ -11,6 +11,7 @@ import pytest
 import robomcp.server as server
 from robomcp.agent.harness import TRACE_VERSION
 from robomcp.agent.replay import compare, load_run, replay
+from robomcp.perception import make_perception
 from robomcp.sim import TabletopSim
 
 CALLS = [("harness", "reset_scene", {"seed": 1}), ("harness", "get_scene", {}),
@@ -18,11 +19,13 @@ CALLS = [("harness", "reset_scene", {"seed": 1}), ("harness", "get_scene", {}),
          ("harness", "get_scene", {})]
 
 
-def _record(path, slip=0.0, slip_mode="immediate"):
+def _record(path, slip=0.0, slip_mode="immediate", perception=None):
     """Drive the server tools like the harness does: a v3 trace plus the environment's episode log (no LLM)."""
     sim = server.sim = TabletopSim()
     sim._live_dir = None
     sim.slip, sim.slip_mode = slip, slip_mode
+    if perception:
+        sim.perception = perception
     log = path.with_name(path.stem + ".env.jsonl")
     server.episode = server.EpisodeLog(log)
     events = [{"kind": "start", "goal": "把红色方块放进托盘", "mode": "bare", "seed": 1, "slip": slip,
@@ -99,3 +102,13 @@ def test_episode_log_records_environment_fingerprint(tmp_path):
     header = json.loads(_record(tmp_path / "run.jsonl").read_text().splitlines()[0])
     assert header["fingerprint"] == server.environment_fingerprint()
     assert set(header["fingerprint"]) == {"model", "code", "mujoco"}
+
+
+def test_replay_reproduces_a_noisy_camera_run(tmp_path):
+    """Depth noise is seeded by reset_scene(seed), and replay rebuilds the logged perception, so it matches."""
+    trace = tmp_path / "cam.jsonl"
+    log = _record(trace, perception=make_perception("colour-depth", 0.002, (0.003, -0.002, 0.0, 0.5)))
+    header = json.loads(log.read_text().splitlines()[0])
+    assert header["perception"] == "colour-depth" and header["perception_config"]["depth_noise_m"] == 0.002
+    rep = asyncio.run(replay(trace, render=False))
+    assert rep.divergence is None and rep.success is True

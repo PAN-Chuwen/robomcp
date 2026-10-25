@@ -64,7 +64,8 @@ class EpisodeLog:
         path.parent.mkdir(parents=True, exist_ok=True)
         sim.track_poses()
         self._write({"kind": "episode", "slip": sim.slip, "slip_mode": sim.slip_mode,
-                     "perception": sim.perception.name, "mujoco": mujoco.__version__,
+                     "perception": sim.perception.name, "perception_config": sim.perception.describe(),
+                     "mujoco": mujoco.__version__,
                      "fingerprint": environment_fingerprint(), "pose_bodies": sim.pose_bodies,
                      "pose_hz": round(1 / (POSE_EVERY * sim.model.opt.timestep))}, mode="w")
 
@@ -129,8 +130,10 @@ def _run(fn, *args) -> dict:
 @server.tool()
 @recorded
 async def get_scene() -> dict:
-    """Perceived object positions, whether each object is in the tray, its horizontal distance to the tray, tray position, and gripper state (holding: whether the gripper is closed on something)."""
+    """Perceived object positions, whether each object is in the tray, its horizontal distance to the tray, tray position, and gripper state (holding: whether the gripper is closed on something). With a camera, the arm first rises out of the camera's view; objects the camera cannot see are not listed."""
     sim.settle_pending()
+    if sim.perception.name != "oracle":
+        sim.look_pose()
     return sim.observe()
 
 

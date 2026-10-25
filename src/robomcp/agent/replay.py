@@ -23,6 +23,7 @@ from PIL import Image
 import robomcp.server as server
 from robomcp.agent.harness import PROJECT_ROOT
 from robomcp.agent.tasks import TASKS
+from robomcp.perception import make_perception
 from robomcp.sim import TabletopSim
 
 REPLAY_DIR = PROJECT_ROOT / "out" / "replays"
@@ -130,6 +131,9 @@ async def replay(path: Path, render: bool = True) -> Replay:
     server.episode = None
     sim._live_dir = None  # never pace to wall-clock time or write live frames during a replay
     sim.slip, sim.slip_mode = float(episode.get("slip") or 0), episode.get("slip_mode", "immediate")
+    cfg = episode.get("perception_config") or {"mode": episode.get("perception", "oracle")}
+    sim.perception = make_perception(cfg["mode"], cfg.get("depth_noise_m", 0.0),
+                                     tuple(cfg.get("extrinsic", (0.0, 0.0, 0.0, 0.0))))  # type: ignore[arg-type]
 
     steps, frames = [], []
     for rec in logged:
