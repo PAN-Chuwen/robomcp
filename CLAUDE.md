@@ -105,7 +105,10 @@ packages/
         └── lib/
             ├── api/                # schema.d.ts (generated), server.ts (openapi-fetch client, key from cookie, unwrap),
             │                       #   queries.ts (per-request cached reads)
-            ├── run.ts              # parse trace v3 + episode log, join by step
+            ├── run.ts              # parse trace v3 + episode log, join by step (incl. subtask / check / reflect / think /
+            │                       #   reobserve events of the newer harnesses)
+            ├── events.ts           # agent-timeline view of each trace event; subtask attempts and their checks
+            ├── camera.ts           # 3D framing: bodies' bounding spheres swept over the pose track, fit to the view
             ├── diff.ts             # observation vs truth per step (>1 mm, in_tray, holding, blocked)
             ├── belief.ts           # belief carry-forward: last observation a model read vs later truth; divergences,
             │                       #   reveals (a verifier read catching a slip)
@@ -115,7 +118,8 @@ packages/
             ├── chart.ts, outcomes.ts, mosaic.ts, metrics.ts  # chart scales, outcome grid, 2×2 mosaic, metric summaries
             ├── suites.ts           # group by suite, harness rows, task matrix, reliability-vs-cost + Pareto front
             ├── race.ts             # race lanes, shared clock, lane selection, contested (task, seed)
-            ├── interval.ts, scene-geometry.ts, compare.ts, format.ts, labels.ts, auth-helpers.ts
+            ├── labels.ts           # version labels, English task titles, fixed harness strings of older traces in English
+            ├── interval.ts, scene-geometry.ts, compare.ts, format.ts, auth-helpers.ts
             └── *.test.ts, fixtures/  # vitest; fixtures: a bare-mode delayed slip (no poses), a plan-mode run with poses
 ```
 
