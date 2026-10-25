@@ -136,7 +136,7 @@ class HarnessRunner:
                               perception={"mode": pert.get("perception", "oracle"),
                                           "depth_noise_m": float(pert.get("depth_noise_m", 0.0)),
                                           "extrinsic": tuple(pert.get("extrinsic", (0.0, 0.0, 0.0, 0.0)))},
-                              llm=self._llm(cfg), trace_dir=Path(tmp))
+                              llm=self._llm(cfg), trace_dir=Path(tmp), scene=task.scene)
             res = asyncio.run(harness.run(goal, seed=spec.seed))
             log = [json.loads(line) for line in Path(res.episode_log).read_text().splitlines()]
             prefix = f"{spec.org_id}/{spec.project_id}/{spec.experiment_id}/{spec.episode_id}/attempt-{spec.attempt}"

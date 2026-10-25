@@ -127,7 +127,7 @@ async def replay(path: Path, render: bool = True) -> Replay:
         print(f"warning: environment changed since recording ({', '.join(changed)}); steps may diverge")
     # The server's tools use its module-level `sim`; swap in a fresh one so the replay starts from scratch, and
     # detach the episode log so the replay does not overwrite the record it is checked against.
-    sim = server.sim = TabletopSim(record=render, render_size=(400, 300))
+    sim = server.sim = TabletopSim(record=render, render_size=(400, 300), scene=episode.get("scene", "tabletop"))
     server.episode = None
     sim._live_dir = None  # never pace to wall-clock time or write live frames during a replay
     sim.slip, sim.slip_mode = float(episode.get("slip") or 0), episode.get("slip_mode", "immediate")
