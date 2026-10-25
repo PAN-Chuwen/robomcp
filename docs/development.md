@@ -7,14 +7,14 @@ Active work only; direction and order in `docs/roadmap.md` (details: `scenarios-
 - [ ] Reachability map per model hash for the scene generator (step 3); the gate keeps its box, IK refuses the rest
 - [ ] Web: show failure codes and arm contacts on the episode page (metrics are in the API already)
 
-## Roadmap step 2: perception from cameras
+## Roadmap steps 2-3: perception and kitting
 
-- [ ] Wrist camera on the SO-101 camera mount; look pose that parks the arm out of the top camera's view
-- [ ] Perception modes `seg-depth`, `colour-depth`, `vlm-point-depth` behind `Perception`; sensor perturbations
-      (depth noise, extrinsic offset, resolution) in experiment `Perturbations`
-- [ ] Observations as detections (label, position, uncertainty, seen-at step, visible fraction); skills re-detect
-      with the wrist camera before closing; oracle only as an upper-bound mode
-- [ ] Rerun the eval per perception mode and record what perception alone costs
+- [ ] Wrist camera on the SO-101 camera mount; re-detect before closing the gripper
+- [ ] `vlm-point-depth` perception mode (the model points in the image, depth lifts it); log the points so replay
+      does not call the model again
+- [ ] Detection uncertainty in observations (visible fraction is there; no positional uncertainty yet)
+- [ ] Kitting: place_in_tray picks slots by clearance only; it ignores item heights (a 5 cm can next to a cube)
+- [ ] Kitting: the soap sometimes reads as already in the tote under colour perception (1 of 8 seeds); find out why
 
 ## M1: platform skeleton
 

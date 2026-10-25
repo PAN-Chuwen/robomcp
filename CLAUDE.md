@@ -19,19 +19,25 @@ robomcp/
 ├── docs/                           # roadmap.md, platform-plan.md, scenarios-plan.md, development.md,
 │                                   #   engineering-notes.md
 ├── scripts/probe_*.py              # measured mechanisms: grasp tolerance, camera, gripper signal,
-│                                   #   obstacle contacts, cloth cost and pinch, camera depth estimation
+│                                   #   obstacle contacts, cloth cost and pinch, camera depth estimation,
+│                                   #   grasp slip (friction / mass / speed), kitting failure rates
 ├── tests/
-│   ├── test_replay.py              # replay reproduces scripted runs, flags the first divergent step
+│   ├── test_kitting.py             # cluttered layouts, orders checked from truth, infeasible needs a report
+│   ├── test_perception.py          # camera estimates, hidden objects absent, seeded sensor error
+│   ├── test_replay.py              # replay reproduces scripted runs (also noisy camera), flags divergence
+│   ├── test_scene_export.py        # 3D replay geometry covers every logged body
 │   ├── test_safety.py              # gate blocks unsafe coordinates before anything moves
-│   └── test_sim.py                 # grasp success from proprioception
+│   └── test_sim.py                 # grasp signal, failure codes, stall detection, IK budget, contacts
 └── src/robomcp/
-    ├── sim.py                      # TabletopSim: scene state, mink IK, pick/place skills, rendering,
-    │                               #   live frames, real-time pacing, failure injection (slip)
-    ├── perception.py               # Perception seam: where object position estimates come from (oracle now)
-    ├── server.py                   # MCP server (MCPServer, stdio): 11 async tools; writes the episode log
+    ├── sim.py                      # TabletopSim: scenes (tabletop | kitting), mink IK, pick/place skills,
+    │                               #   stall detection, contact monitor, pose track, look pose, rendering,
+    │                               #   live frames, real-time pacing, failure injection (legacy slip)
+    ├── perception.py               # Perception seam: oracle | seg-depth | colour-depth (top RGB-D camera)
+    ├── server.py                   # MCP server (MCPServer, stdio): 12 async tools; writes the episode log
     ├── safety.py                   # deterministic gate on move_to / place_at coordinates
     ├── scene_export.py             # visual geometry (scene.json + meshes.bin) for the web 3D replay
-    ├── model/                      # SO-101 MJCF + STL meshes (MuJoCo Menagerie, Apache-2.0) + scene.xml
+    ├── model/                      # SO-101 MJCF + STL meshes (MuJoCo Menagerie, Apache-2.0); scene.xml
+    │                               #   (three cubes, tray), kitting.xml (cubes, can, soap, walled tote)
     └── agent/
         ├── llm.py                  # OpenAI-compatible client (DeepSeek / Gemini), token + cache accounting
         ├── harness.py              # Harness: executor loop, planner and verifier sub-agents, traces
@@ -138,10 +144,13 @@ API key: `DEEPSEEK_API_KEY` or `GEMINI_API_KEY` in `.env` (gitignored); on macOS
 
 ## CLI / tool reference
 
-- MCP tools: `get_scene`, `look`, `pick`, `place_in_tray`, `place_at`, `move_to`, `set_gripper`, `go_home`, `reset_scene`, `start_recording`, `save_recording`. Skills return `{ok, message, error, scene}`; `error` is a failure code
+- MCP tools: `get_scene`, `look`, `pick`, `place_in_tray`, `place_at`, `move_to`, `set_gripper`, `go_home`, `reset_scene`, `report_infeasible`, `start_recording`, `save_recording`. Skills return `{ok, message, error, scene}`; `error` is a failure code
   (`SkillError` in `sim.py`: `grasp_missed`, `blocked`, `unreachable`, … plus `gate_blocked`).
 - Harness hides `look`, `start_recording`, `save_recording`, `reset_scene` from the model (`HIDDEN_TOOLS`).
-- Env read by the server: `ROBOMCP_LIVE_DIR` (write live frames + real-time pacing), `ROBOMCP_SLIP` (failure probability), `ROBOMCP_SLIP_MODE` (`immediate` | `delayed`).
+- Env read by the server: `ROBOMCP_SCENE` (`tabletop` | `kitting`), `ROBOMCP_PERCEPTION` (`oracle` | `seg-depth` |
+  `colour-depth`), `ROBOMCP_DEPTH_NOISE_M`, `ROBOMCP_EXTRINSIC` (`dx,dy,dz,yaw_deg`), `ROBOMCP_LIVE_DIR` (write live
+  frames + real-time pacing), `ROBOMCP_SLIP` (failure probability), `ROBOMCP_SLIP_MODE` (`immediate` | `delayed`).
+  With a camera, `get_scene` first moves the arm to its look pose; hidden objects are absent from observations.
 - Platform API (`Authorization: Bearer rmcp_…`, OpenAPI at `/docs`): `GET /healthz`, `GET /v1/me`,
   `POST|GET /v1/projects`, `POST /v1/projects/{id}/suites/{name}/versions` (201 new / 200 identical tasks),
   `POST /v1/projects/{id}/agent-versions` (201 / 200), `POST /v1/experiments` (expands tasks × seeds × repeats),
