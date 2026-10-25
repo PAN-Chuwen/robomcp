@@ -133,6 +133,9 @@ class HarnessRunner:
             harness = Harness(mode=cfg.get("mode", "plan"), max_turns=cfg.get("max_turns", 20),
                               max_verify=cfg.get("max_verify", 2), verbose=False,
                               slip=float(pert.get("slip", 0.0)), slip_mode=pert.get("slip_mode", "immediate"),
+                              perception={"mode": pert.get("perception", "oracle"),
+                                          "depth_noise_m": float(pert.get("depth_noise_m", 0.0)),
+                                          "extrinsic": tuple(pert.get("extrinsic", (0.0, 0.0, 0.0, 0.0)))},
                               llm=self._llm(cfg), trace_dir=Path(tmp))
             res = asyncio.run(harness.run(goal, seed=spec.seed))
             log = [json.loads(line) for line in Path(res.episode_log).read_text().splitlines()]

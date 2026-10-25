@@ -43,6 +43,17 @@ class Perturbations(BaseModel):
     model_config = ConfigDict(extra="forbid")
     slip: float = Field(default=0.0, ge=0.0, le=1.0, description="probability a placed object bounces out")
     slip_mode: Literal["immediate", "delayed"] = "immediate"
+    perception: Literal["oracle", "seg-depth", "colour-depth"] = Field(
+        default="oracle", description="where object positions come from: ground truth or the top RGB-D camera")
+    depth_noise_m: float = Field(default=0.0, ge=0.0, le=0.02, description="per-pixel depth noise (std, metres)")
+    extrinsic: tuple[float, float, float, float] = Field(
+        default=(0.0, 0.0, 0.0, 0.0), description="camera calibration error: dx dy dz (m), yaw (deg)")
+
+    @model_validator(mode="after")
+    def _bounded_extrinsic(self) -> Perturbations:
+        if any(abs(v) > 0.05 for v in self.extrinsic[:3]) or abs(self.extrinsic[3]) > 10:
+            raise ValueError("extrinsic offset must be within 5 cm and 10 degrees")
+        return self
 
 
 class TaskSpec(BaseModel):

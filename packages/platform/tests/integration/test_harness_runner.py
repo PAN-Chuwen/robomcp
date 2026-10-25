@@ -58,6 +58,15 @@ def test_physical_metrics_come_from_the_episode_log(tmp_path):
     assert 0.2 < m["gripper_path_m"] < 3.0 and m["sim_seconds"] > 3
 
 
+def test_runs_with_camera_perception(tmp_path):
+    task = {"key": "red", "perturbations": {"perception": "colour-depth", "depth_noise_m": 0.001}}
+    result = _runner(tmp_path).run(_spec(task))
+    log = Path(result.episode_log_uri.removeprefix("file://"))
+    header = json.loads(log.read_text().splitlines()[0])
+    assert header["perception"] == "colour-depth" and header["perception_config"]["depth_noise_m"] == 0.001
+    assert result.success is True
+
+
 def test_unknown_check_is_rejected():
     with pytest.raises(ValueError, match="unknown check"):
         resolve_task({"key": "fold_towel"})

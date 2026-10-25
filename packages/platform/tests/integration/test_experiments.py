@@ -115,6 +115,9 @@ def test_worker_runs_experiment_to_completion_with_wilson_summary(make_org, sm, 
     {"key": "red", "perturbations": {"slip": 1.5}},
     {"key": "red", "perturbations": {"slip_mode": "sometimes"}},
     {"key": "red", "perturbations": {"gravity": 0}},
+    {"key": "red", "perturbations": {"perception": "lidar"}},
+    {"key": "red", "perturbations": {"perception": "colour-depth", "depth_noise_m": 0.5}},
+    {"key": "red", "perturbations": {"perception": "seg-depth", "extrinsic": [0.2, 0, 0, 0]}},
 ])
 def test_rejects_suite_tasks_the_runner_cannot_run(make_org, task):
     org = make_org()
