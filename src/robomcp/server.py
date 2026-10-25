@@ -75,9 +75,10 @@ class EpisodeLog:
     def step(self, tool: str, args: dict, observation: object) -> None:
         if not isinstance(observation, (dict, list, str, int, float, bool, type(None))):
             observation = f"<{type(observation).__name__}>"  # images are not logged
-        # poses: the motion this call produced, for the 3D replay ([t, 7 numbers per pose_bodies entry] per frame)
+        # poses: the motion this call produced, for the 3D replay ([t, 7 numbers per pose_bodies entry] per frame);
+        # events: ground-truth contacts, IK residual and joint tracking error during the call (sim.take_events)
         self._write({"kind": "step", "step": self.steps, "tool": tool, "args": args, "observation": observation,
-                     "truth": sim.truth(), "poses": sim.take_pose_frames()})
+                     "truth": sim.truth(), "poses": sim.take_pose_frames(), "events": sim.take_events()})
         self.steps += 1
 
 
@@ -102,8 +103,9 @@ def recorded(fn):
     return wrapper
 
 
-def _result(ok: bool, message: str) -> dict:
-    return {"ok": ok, "message": message, "scene": sim.observe()}
+def _result(ok: bool, message: str, error: str | None = None) -> dict:
+    """`error` is a failure code (see SkillError, plus gate_blocked) when ok is false."""
+    return {"ok": ok, "message": message, "error": error, "scene": sim.observe()}
 
 
 def _gated(tool: str, args: dict, fn, *fn_args) -> dict:
@@ -111,7 +113,7 @@ def _gated(tool: str, args: dict, fn, *fn_args) -> dict:
     reason = safety.check(tool, args)
     if reason:
         sim.settle_pending()
-        return {**_result(False, f"blocked by safety gate: {reason}"), "blocked": True}
+        return {**_result(False, f"blocked by safety gate: {reason}", "gate_blocked"), "blocked": True}
     return _run(fn, *fn_args)
 
 
@@ -120,7 +122,7 @@ def _run(fn, *args) -> dict:
     try:
         out = fn(*args)
     except SkillError as e:
-        return _result(False, str(e))
+        return _result(False, str(e), e.code)
     return _result(out is not False, "done" if out is not False else "skill finished but the check failed")
 
 

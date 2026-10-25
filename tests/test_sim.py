@@ -27,18 +27,32 @@ def test_closing_on_nothing_is_not_holding(sim):
     assert not sim.gripper_holding()
 
 
-def test_pick_reports_missed_grasp(sim, monkeypatch):
-    sim.reset(LAYOUT)
+def _perceived_off_by(sim, monkeypatch, dx, dy):
     real = sim.perceived_state
 
-    def off_by_3cm(name):  # a perception error well beyond the ~6 mm grasp tolerance
+    def off(name):  # a perception error well beyond the ~6 mm grasp tolerance
         s = real(name)
-        s.position = (s.position[0] + 0.03, s.position[1], s.position[2])
+        s.position = (s.position[0] + dx, s.position[1] + dy, s.position[2])
         return s
 
-    monkeypatch.setattr(sim, "perceived_state", off_by_3cm)
-    with pytest.raises(SkillError, match="grasp missed"):
+    monkeypatch.setattr(sim, "perceived_state", off)
+
+
+def test_pick_beside_the_cube_reports_missed_grasp(sim, monkeypatch):
+    sim.reset(LAYOUT)
+    _perceived_off_by(sim, monkeypatch, 0.0, 0.05)  # the jaws close on empty table
+    with pytest.raises(SkillError, match="grasp missed") as e:
         sim.pick("red_cube")
+    assert e.value.code == "grasp_missed"
+
+
+def test_pick_onto_the_cube_reports_blocked_from_joint_lag(sim, monkeypatch):
+    sim.reset(LAYOUT)
+    _perceived_off_by(sim, monkeypatch, 0.03, 0.0)  # a jaw comes down on top of the cube and the arm stalls
+    with pytest.raises(SkillError) as e:
+        sim.pick("red_cube")
+    assert e.value.code == "blocked" and "shoulder_lift" in str(e.value)
+    assert sim.take_events()["tracking_error_rad"] > 0.02
 
 
 def test_place_with_empty_gripper_fails_before_moving(sim):
@@ -65,3 +79,23 @@ def test_pose_track_follows_the_motion_and_ends_at_the_current_pose():
     assert z[0] < 0.015 < 0.05 < z[-1]  # the cube was lifted during the pick
     assert z[-1] == pytest.approx(float(sim.data.xpos[sim.model.body("red_cube").id][2]), abs=1e-4)
     assert len(sim.take_pose_frames()) == 1  # drained: only the closing snapshot is left
+
+
+def test_ik_reaches_within_the_grasp_budget_or_refuses(sim):
+    sim.reset(LAYOUT)
+    sim.take_events()
+    sim.solve_ik([0.30, 0.15, 0.08])  # a target the old orientation weight missed by several mm
+    assert sim.take_events()["ik_residual_mm"] <= 4.0
+    with pytest.raises(SkillError) as e:
+        sim.solve_ik([0.60, 0.0, 0.05])  # beyond the arm's reach
+    assert e.value.code == "unreachable"
+
+
+def test_arm_contacts_are_recorded_but_not_the_grasped_object():
+    sim = TabletopSim()
+    sim.reset(LAYOUT)
+    sim.pick("red_cube")
+    assert all(c["other"] != "red_cube" for c in sim.take_events()["contacts"])
+    sim.place_in_tray()
+    touched = {c["other"] for c in sim.take_events()["contacts"]}
+    assert "tray" in touched  # the moving jaw rubs the tray wall on release (scripts/probe_obstacle.py)

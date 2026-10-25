@@ -33,6 +33,11 @@ TABLE_RELEASE_Z = 0.015
 TRAY_RELEASE_Z = 0.019
 TRAY_SLOTS = [(0.018, 0.018), (-0.018, -0.018), (0.018, -0.018), (-0.018, 0.018)]
 POSE_EVERY = 8  # physics steps between pose frames: 25 Hz at the 5 ms timestep
+# A joint that ends a move this far from its target was stopped by something. Free moves end within
+# 0.0007 rad, scraping a wall 0.0023 rad, a blocked approach 0.22-0.44 rad short.
+TRACKING_LIMIT_RAD = 0.02
+# Largest IK position residual a skill accepts: the grasp succeeds within ~6 mm of the cube centre.
+IK_MAX_RESIDUAL_M = 0.004
 
 
 @dataclass
@@ -44,7 +49,15 @@ class ObjectState:
 
 
 class SkillError(RuntimeError):
-    """A skill could not be executed (unreachable target, unknown object, ...)."""
+    """A skill could not be executed. `code` names the cause for harnesses and evals:
+
+    unknown_object, not_detected, already_in_tray, already_holding, not_holding, grasp_missed,
+    tray_full, unreachable (no IK solution within IK_MAX_RESIDUAL_M), blocked (the arm stalled).
+    """
+
+    def __init__(self, message: str, code: str):
+        super().__init__(message)
+        self.code = code
 
 
 class TabletopSim:
@@ -78,6 +91,12 @@ class TabletopSim:
         # Pose track for 3D replay: world pose of every body, sampled while the sim steps. None = not tracking.
         self.pose_bodies = [self.model.body(i).name for i in range(1, self.model.nbody)]
         self._pose_frames: list[list[float]] | None = None
+        # Contact monitor (ground truth, for the episode log): arm bodies touching anything other than the object
+        # the current skill is meant to touch. The agent never sees these; it only feels a stall (`blocked`).
+        base = self.model.body("base").id
+        self._arm_bodies = {i for i in range(self.model.nbody) if self._descends(i, base)}
+        self._touch_ok: str | None = None  # the object the current skill grasps or carries
+        self._events = self._new_events()
         self._rng = random.Random(0)
         self._renderer = mujoco.Renderer(self.model, height=render_size[1], width=render_size[0])
         self._cam = mujoco.MjvCamera()
@@ -90,6 +109,7 @@ class TabletopSim:
     def reset(self, layout: dict[str, tuple[float, float]] | None = None, seed: int | None = None) -> None:
         self._rng = random.Random(seed)
         self._pending_bounce = None
+        self._touch_ok = None
         mujoco.mj_resetData(self.model, self.data)
         self.data.qpos[self._arm_qadr] = HOME_Q
         self.data.qpos[self._grip_qadr] = GRIPPER_OPEN
@@ -113,14 +133,14 @@ class TabletopSim:
     def object_state(self, name: str) -> ObjectState:
         """Ground truth. For scoring and failure injection only; skills act on perceived_state."""
         if name not in self.objects:
-            raise SkillError(f"unknown object '{name}', known: {self.objects}")
+            raise SkillError(f"unknown object '{name}', known: {self.objects}", "unknown_object")
         return self._state(name, self.data.xpos[self.model.body(name).id])
 
     def perceived_state(self, name: str) -> ObjectState:
         """What perception estimates; skills aim at this, so perception error becomes execution error."""
         seen = self.perception.detect(self)
         if name not in seen:
-            raise SkillError(f"no object '{name}' detected, detected: {sorted(seen)}")
+            raise SkillError(f"no object '{name}' detected, detected: {sorted(seen)}", "not_detected")
         return self._state(name, seen[name])
 
     def _scene(self, states: list[ObjectState], holding: str | bool | None) -> dict:
@@ -178,7 +198,9 @@ class TabletopSim:
         q = np.zeros(self._ik_model.nq)
         q[:5] = self.data.qpos[self._arm_qadr]
         self._ik_config.update(q)
-        task = mink.FrameTask(self._site, "site", position_cost=1.0, orientation_cost=0.2)
+        # 5 DOF cannot hold "straight down" at every yaw; a low orientation weight trades a few degrees of tilt
+        # for millimetres of position, which is what a grasp needs (0.2 left up to 9.9 mm, 0.05 leaves <= 5.5 mm).
+        task = mink.FrameTask(self._site, "site", position_cost=1.0, orientation_cost=0.05)
         task.set_target(target)
         posture = mink.PostureTask(self._ik_model, cost=1e-3)
         posture.set_target(np.r_[HOME_Q, GRIPPER_OPEN])
@@ -187,11 +209,13 @@ class TabletopSim:
             vel = mink.solve_ik(self._ik_config, [task, posture], dt, "daqp", damping=1e-3, limits=self._ik_limits)
             self._ik_config.integrate_inplace(vel, dt)
             err = task.compute_error(self._ik_config)
-            if np.linalg.norm(err[:3]) < 2e-3 and np.linalg.norm(err[3:]) < 0.05:
+            if np.linalg.norm(err[:3]) < 1e-3 and np.linalg.norm(err[3:]) < 0.1:
                 break
         pos_err = float(np.linalg.norm(task.compute_error(self._ik_config)[:3]))
-        if pos_err > 0.01:
-            raise SkillError(f"target {np.round(position, 3).tolist()} is out of reach (IK error {pos_err * 100:.1f} cm)")
+        self._events["ik_residual_mm"] = max(self._events["ik_residual_mm"], round(pos_err * 1000, 2))
+        if pos_err > IK_MAX_RESIDUAL_M:
+            raise SkillError(f"target {np.round(position, 3).tolist()} is out of reach "
+                             f"(closest {pos_err * 1000:.1f} mm away)", "unreachable")
         return self._ik_config.q[:5].copy()
 
     # ----------------------------------------------------------------- motion
@@ -201,7 +225,43 @@ class TabletopSim:
             mujoco.mj_step(self.model, self.data)
             self._on_step(i)
 
+    def _descends(self, body: int, root: int) -> bool:
+        while body:
+            if body == root:
+                return True
+            body = int(self.model.body_parentid[body])
+        return False
+
+    @staticmethod
+    def _new_events() -> dict:
+        return {"contacts": {}, "ik_residual_mm": 0.0, "tracking_error_rad": 0.0}
+
+    def _monitor_contacts(self) -> None:
+        force = np.zeros(6)
+        for k, c in enumerate(self.data.contact[: self.data.ncon]):
+            b1, b2 = int(self.model.geom_bodyid[c.geom1]), int(self.model.geom_bodyid[c.geom2])
+            if (b1 in self._arm_bodies) == (b2 in self._arm_bodies):
+                continue
+            arm, other = (b1, b2) if b1 in self._arm_bodies else (b2, b1)
+            other_name = self.model.body(other).name or "table"
+            if other_name == self._touch_ok:
+                continue
+            mujoco.mj_contactForce(self.model, self.data, k, force)
+            key = f"{self.model.body(arm).name}|{other_name}"
+            seen = self._events["contacts"].setdefault(key, [0, 0.0])
+            seen[0] += 1
+            seen[1] = max(seen[1], round(float(force[0]), 2))
+
+    def take_events(self) -> dict:
+        """What happened during the last call, for the episode log: arm contacts (steps, peak normal force in N),
+        the largest IK residual and joint tracking error. Resets the record."""
+        ev, self._events = self._events, self._new_events()
+        ev["contacts"] = [{"arm": k.split("|")[0], "other": k.split("|")[1], "steps": n, "peak_n": f}
+                          for k, (n, f) in sorted(ev["contacts"].items())]
+        return ev
+
     def _on_step(self, i: int) -> None:
+        self._monitor_contacts()
         if self.record and i % 8 == 0:
             self.frames.append(self.render())
         if self._pose_frames is not None and i % POSE_EVERY == 0:
@@ -241,6 +301,15 @@ class TabletopSim:
             mujoco.mj_step(self.model, self.data)
             self._on_step(i)
         self._settle(60)
+        # Proprioception, as on a real arm: a joint left far behind its target was stopped by something.
+        lag = np.abs(self.data.qpos[self._arm_qadr] - q_target)
+        self._events["tracking_error_rad"] = max(self._events["tracking_error_rad"], round(float(lag.max()), 4))
+        if lag.max() > TRACKING_LIMIT_RAD:
+            joint = ARM_JOINTS[int(lag.argmax())]
+            self.data.ctrl[:5] = self.data.qpos[self._arm_qadr]  # hold where it stopped instead of pushing on
+            self._settle(20)
+            raise SkillError(f"blocked: {joint} stopped {lag.max():.2f} rad short of its target; "
+                             "something is in the way", "blocked")
 
     def move_to(self, x: float, y: float, z: float, duration: float = 1.0) -> None:
         self._move_joints(self.solve_ik([x, y, z]), duration)
@@ -257,23 +326,26 @@ class TabletopSim:
     def pick(self, name: str) -> bool:
         state = self.perceived_state(name)
         if state.in_tray:
-            raise SkillError(f"{name} is already in the tray")
+            raise SkillError(f"{name} is already in the tray", "already_in_tray")
         if self.gripper_holding():
-            raise SkillError("gripper is already holding an object; place it first")
+            raise SkillError("gripper is already holding an object; place it first", "already_holding")
         x, y, z = state.position
+        self._touch_ok = name
         self.set_gripper(True)
         self.move_to(x, y, z + APPROACH_HEIGHT)
         self.move_to(x, y, z + 0.002, duration=0.8)
         self.set_gripper(False)
         self.move_to(x, y, z + APPROACH_HEIGHT, duration=0.8)
         if not self.gripper_holding():
-            raise SkillError(f"grasp missed: the gripper closed fully at {name}'s position, nothing is held")
+            raise SkillError(f"grasp missed: the gripper closed fully at {name}'s position, nothing is held",
+                             "grasp_missed")
         return True
 
     def place(self, x: float, y: float, release_z: float = TABLE_RELEASE_Z) -> None:
         if not self.gripper_holding():
-            raise SkillError("place needs an object in the gripper; pick one first")
+            raise SkillError("place needs an object in the gripper; pick one first", "not_holding")
         held = self.held_object()
+        self._touch_ok = held
         self.move_to(x, y, 0.012 + APPROACH_HEIGHT)
         if held:
             # Aim the object, not the tip: the cube sits off-centre in the grip, and the offset turns
@@ -324,7 +396,7 @@ class TabletopSim:
         clearance = [min((np.hypot(x - p[0], y - p[1]) for p in taken), default=1.0) for x, y in slots]
         best = int(np.argmax(clearance))
         if clearance[best] < 0.03:
-            raise SkillError("tray is full")
+            raise SkillError("tray is full", "tray_full")
         self.place(*slots[best], release_z=TRAY_RELEASE_Z)
 
     # ------------------------------------------------------------ pose track
