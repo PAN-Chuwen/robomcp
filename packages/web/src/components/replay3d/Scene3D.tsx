@@ -5,7 +5,7 @@
 // preallocated objects; React only re-renders when the step (or the ghosts) change.
 
 import { ContactShadows, Edges, Environment, Grid, Lightformer, Line, OrbitControls } from "@react-three/drei";
-import { Canvas, useFrame } from "@react-three/fiber";
+import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { frameAt, POSE_STRIDE, type PoseTrack, rotate, samplePose, stepEndMask } from "@/lib/poses";
@@ -39,6 +39,11 @@ interface Props {
   view: CameraView;
   dark: boolean;
   onError?: (message: string) => void;
+  /**
+   * For pages with several canvases (the race): render only when the clock moves, the camera moves or a view
+   * change settles, at a capped pixel ratio, with a lighter stage. Default: render every frame at up to 2×.
+   */
+  lite?: boolean;
 }
 
 /** MuJoCo world (z up) → three.js world (y up): the root group is rotated by −90° about x. */
@@ -243,12 +248,36 @@ function Rig({ bodies, track, clock, ghosts, tcp, view, dark, placeLabel }: Prop
   );
 }
 
-function Stage({ dark }: { dark: boolean }) {
+/** frameloop="demand" driver: invalidate while the shared clock plays or jumps, and while a camera move settles. */
+function DemandDriver({ clock, view }: { clock: RefObject<PlaybackClock>; view: CameraView }) {
+  const invalidate = useThree((s) => s.invalidate);
+  const settleUntil = useRef(0);
+  useEffect(() => {
+    settleUntil.current = performance.now() + 1200; // the preset transition takes 0.7 s
+  }, [view]);
+  useEffect(() => {
+    let raf = 0;
+    let lastT = Number.NaN;
+    const tick = (now: number) => {
+      const c = clock.current;
+      if (c && (c.playing || c.t !== lastT || now < settleUntil.current || view === "follow")) {
+        lastT = c.t;
+        invalidate();
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [clock, invalidate, view]);
+  return null;
+}
+
+function Stage({ dark, lite = false }: { dark: boolean; lite?: boolean }) {
   return (
     <>
       <ambientLight intensity={dark ? 0.35 : 0.5} />
       <directionalLight position={[0.8, 1.4, 0.6]} intensity={dark ? 1.4 : 1.7} />
-      <Environment resolution={256} frames={1}>
+      <Environment resolution={lite ? 128 : 256} frames={1}>
         <Lightformer form="rect" intensity={2.2} position={[0, 2, 0]} rotation-x={Math.PI / 2} scale={[3, 3, 1]} />
         <Lightformer form="rect" intensity={1.4} position={[2, 0.8, 1]} rotation-y={-Math.PI / 2.5} scale={[2, 1, 1]} />
         <Lightformer form="rect" intensity={0.9} position={[-2, 0.6, -1]} rotation-y={Math.PI / 2.5} scale={[2, 1, 1]} />
@@ -257,7 +286,7 @@ function Stage({ dark }: { dark: boolean }) {
       <Grid position={[0.12, 0, -0.06]} args={[2.4, 2.4]} cellSize={0.05} sectionSize={0.25} cellThickness={0.6}
         sectionThickness={1} cellColor={dark ? "#1f2624" : "#d9dedc"} sectionColor={dark ? "#2c3634" : "#c6cdca"}
         fadeDistance={1.6} fadeStrength={2.5} infiniteGrid />
-      <ContactShadows position={[0.12, 0.0004, -0.06]} scale={1.1} resolution={1024} far={0.45} blur={2.4}
+      <ContactShadows position={[0.12, 0.0004, -0.06]} scale={1.1} resolution={lite ? 512 : 1024} far={0.45} blur={2.4}
         opacity={dark ? 0.7 : 0.42} color={dark ? "#000000" : "#1a2220"} />
     </>
   );
@@ -287,7 +316,8 @@ export default function Scene3D(props: Props) {
   return (
     <div className="relative size-full">
       <Canvas
-        dpr={[1, 2]}
+        dpr={props.lite ? [1, 1.5] : [1, 2]}
+        frameloop={props.lite ? "demand" : "always"}
         gl={{ antialias: true, alpha: true, powerPreference: "high-performance" }}
         camera={{ fov: 30, near: 0.01, far: 20, position: toThree(PRESETS.overview.pos).toArray() }}
         onCreated={({ gl }) => {
@@ -297,7 +327,8 @@ export default function Scene3D(props: Props) {
       >
         <OrbitControls makeDefault target={toThree(TARGET).toArray()} enableDamping dampingFactor={0.12}
           minDistance={0.12} maxDistance={1.6} maxPolarAngle={Math.PI / 2 - 0.04} />
-        <Stage dark={props.dark} />
+        <Stage dark={props.dark} lite={props.lite} />
+        {props.lite && <DemandDriver clock={props.clock} view={props.view} />}
         {bodies && <Rig {...props} bodies={bodies} placeLabel={placeLabel} />}
       </Canvas>
       {bodies && ghosts.map((g, k) => (

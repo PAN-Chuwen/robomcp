@@ -1,7 +1,8 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { hasWebGL, useDark } from "@/components/browser";
 import type { CameraView, Ghost, PlaybackClock } from "@/components/replay3d/Scene3D";
 import { SceneView } from "@/components/SceneView";
 import { type BeliefStep, beliefTrack, ghostsAt } from "@/lib/belief";
@@ -27,27 +28,6 @@ const VIEWS: { key: CameraView; label: string; hint: string }[] = [
   { key: "top", label: "Top", hint: "2" },
   { key: "follow", label: "Follow", hint: "3" },
 ];
-
-function useDark() {
-  return useSyncExternalStore(
-    (cb) => {
-      const m = window.matchMedia("(prefers-color-scheme: dark)");
-      m.addEventListener("change", cb);
-      return () => m.removeEventListener("change", cb);
-    },
-    () => window.matchMedia("(prefers-color-scheme: dark)").matches,
-    () => false,
-  );
-}
-
-function hasWebGL(): boolean {
-  try {
-    const c = document.createElement("canvas");
-    return Boolean(c.getContext("webgl2") ?? c.getContext("webgl"));
-  } catch {
-    return false;
-  }
-}
 
 function stepFromHash(): number | null {
   const m = /^#step-(\d+)$/.exec(window.location.hash);
