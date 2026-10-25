@@ -78,7 +78,7 @@ export default async function RacePage({ params, searchParams }: PageProps<"/pro
       };
       const empty = { lane: null, poses: null, tcp: null };
       if (!ep) return { ...common, ...empty, note: `This experiment has no episode for ${task} · seed ${seed} · repeat ${repeat}.` };
-      if (!ep.episode_log_uri) return { ...common, ...empty, note: `The episode is ${ep.status}; its episode log is uploaded when it finishes.` };
+      if (!ep.episode_log_uri) return { ...common, ...empty, note: `The episode is ${ep.status}; its episode log is uploaded when it finishes. Reload the page then to race it.` };
       const [trace, log] = await Promise.all([
         ep.trace_uri ? getArtifact(client, ep.id, "trace") : null,
         getArtifact(client, ep.id, "episode_log"),

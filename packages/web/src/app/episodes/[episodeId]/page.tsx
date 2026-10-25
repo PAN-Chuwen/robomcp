@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { AutoRefresh } from "@/components/AutoRefresh";
 import { PageBody, TopBar } from "@/components/Crumbs";
 import { Replay } from "@/components/Replay";
 import { StatusBadge } from "@/components/StatusBadge";
@@ -56,6 +57,8 @@ export default async function EpisodePage({ params }: PageProps<"/episodes/[epis
   const fingerprint = (run.header?.fingerprint ?? (m.fingerprint as Record<string, string> | undefined)) || {};
   const verdictContradicts = run.lastVerdict !== null && ep.success !== null && run.lastVerdict.passed !== ep.success;
   const scoredStep = run.scored?.after ?? run.steps[run.steps.length - 1]?.step;
+  // Only an episode with nothing to replay yet refreshes itself: once the replay is up, a refresh must not reset it.
+  const waiting = trace === null && log === null && (ep.status === "queued" || ep.status === "running");
 
   return (
     <>
@@ -71,6 +74,7 @@ export default async function EpisodePage({ params }: PageProps<"/episodes/[epis
             Race other harnesses
           </Link>
         )}
+        <AutoRefresh active={waiting} seconds={5} />
         <StatusBadge status={ep.status} />
       </TopBar>
       <PageBody wide>
@@ -127,8 +131,8 @@ export default async function EpisodePage({ params }: PageProps<"/episodes/[epis
           <div className="pane grid place-items-center gap-1 px-6 py-16 text-center">
             <p className="text-[15px] font-medium">Nothing to replay yet</p>
             <p className="max-w-md text-sm text-muted">
-              This episode is {ep.status}. Its trace and episode log are uploaded when it finishes; this page refreshes
-              when you come back.
+              This episode is {ep.status}. Its trace and episode log are uploaded when it finishes
+              {waiting ? "; this page checks every few seconds until then." : "."}
             </p>
           </div>
         ) : (
