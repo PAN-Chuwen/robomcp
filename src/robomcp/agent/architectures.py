@@ -281,9 +281,10 @@ async def solve_orchestrator(h: Harness, robot, tools, goal: str, scene: str, re
         if image is None:
             return "没有拿到相机画面"
         data = image.data if isinstance(image.data, str) else base64.b64encode(image.data).decode()
+        mime = getattr(image, "mime_type", None) or "image/png"  # MCP SDK v2 fields are snake_case
         msg = h.llm.chat([{"role": "user", "content": [
             {"type": "text", "text": f"这是机械臂工作台的俯视相机画面。问题：{args.get('question', '')}"},
-            {"type": "image_url", "image_url": {"url": f"data:{image.mimeType};base64,{data}"}}]}])
+            {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{data}"}}]}])
         h._log(res, "think", tool="inspect_image", question=args.get("question"), answer=msg.content)
         return msg.content or ""
 

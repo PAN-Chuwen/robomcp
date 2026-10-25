@@ -126,6 +126,17 @@ def test_orchestrator_answers_thinking_tools_itself(tmp_path):
     assert result.metrics["tool_calls"] == 2  # verify is not a robot tool call
 
 
+def test_orchestrator_inspect_image_sends_the_camera_frame_to_the_model(tmp_path):
+    calls = [("inspect_image", {"question": "红色方块在哪"}), ("__say__", "在桌上"),
+             ("pick", {"object_name": "red_cube"}), ("place_in_tray", {}), ("__say__", "完成")]
+    llm = ScriptedLLM(calls)
+    runner = HarnessRunner(store=LocalStore(tmp_path / "a"), llm_factory=lambda cfg: llm)
+    result = runner.run(_spec({"key": "red"}, config={"mode": "orchestrator"}))
+    assert result.success is True and result.metrics["think_calls"] == 1
+    trace = [json.loads(line) for line in Path(result.trace_uri.removeprefix("file://")).read_text().splitlines()]
+    assert any(e["kind"] == "think" and e["tool"] == "inspect_image" for e in trace)
+
+
 def test_unknown_check_is_rejected():
     with pytest.raises(ValueError, match="unknown check"):
         resolve_task({"key": "fold_towel"})
