@@ -95,7 +95,7 @@ export function Replay({ run, poses }: { run: Run; poses: PoseTrack | null }) {
     let lastText = "";
     const tick = (now: number) => {
       const c = clock.current;
-      const dt = Math.min((now - last) / 1000, 0.1);
+      const dt = Math.min((now - last) / 1000, 0.25); // cap: a background tab must not jump ahead
       last = now;
       if (c.playing) {
         c.t = Math.min(c.t + dt * c.speed, end);
