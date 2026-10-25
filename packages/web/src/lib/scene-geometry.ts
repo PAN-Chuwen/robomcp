@@ -55,3 +55,26 @@ export function gridLines(lo: number, hi: number, step = 0.05): number[] {
   for (let k = Math.ceil(lo / step); k * step <= hi + 1e-9; k++) out.push(Number((k * step).toFixed(6)));
   return out;
 }
+
+export interface Trail {
+  name: string;
+  points: { u: number; v: number }[];
+}
+
+/**
+ * Each object's true position over steps 0..upto in view coordinates, with consecutive points closer than
+ * `minStep` merged, so a resting object has a one-point trail and is not drawn.
+ */
+export function objectTrails(scenes: Scene[], upto: number, minStep = 0.002): Trail[] {
+  const out = new Map<string, Trail>();
+  scenes.slice(0, upto + 1).forEach((s) => {
+    for (const o of s.objects) {
+      const t = out.get(o.name) ?? { name: o.name, points: [] };
+      const p = toView(o.position);
+      const last = t.points[t.points.length - 1];
+      if (!last || Math.hypot(p.u - last.u, p.v - last.v) >= minStep) t.points.push(p);
+      out.set(o.name, t);
+    }
+  });
+  return [...out.values()];
+}

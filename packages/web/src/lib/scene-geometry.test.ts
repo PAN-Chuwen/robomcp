@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Scene } from "./diff";
-import { gridLines, objectColour, sceneViewBox, toView } from "./scene-geometry";
+import { gridLines, objectColour, objectTrails, sceneViewBox, toView } from "./scene-geometry";
 
 describe("toView", () => {
   it("draws forward (+x) up and left (+y) to the left", () => {
@@ -37,5 +37,28 @@ describe("objectColour", () => {
 describe("gridLines", () => {
   it("lists multiples of the step inside the range", () => {
     expect(gridLines(-0.12, 0.11)).toEqual([-0.1, -0.05, 0, 0.05, 0.1]);
+  });
+});
+
+describe("objectTrails", () => {
+  const scene = (red: [number, number, number]) => ({
+    objects: [
+      { name: "red_cube", position: red, in_tray: false },
+      { name: "blue_cube", position: [0.2, 0, 0.012] as [number, number, number], in_tray: false },
+    ],
+    tray: { position: [0.12, 0.2, 0] as [number, number, number], size_m: 0.08 },
+    gripper: { position: [0, 0, 0.1] as [number, number, number], opening: 1, holding: null },
+  });
+  const scenes = [scene([0.1, 0, 0.012]), scene([0.1, 0.0005, 0.05]), scene([0.12, 0.2, 0.016]), scene([0.19, 0.18, 0.012])];
+
+  it("follows each object up to the given step, merging sub-2 mm moves", () => {
+    const trails = objectTrails(scenes, 2);
+    const red = trails.find((t) => t.name === "red_cube")!;
+    expect(red.points).toEqual([toView([0.1, 0, 0.012]), toView([0.12, 0.2, 0.016])]);
+    expect(trails.find((t) => t.name === "blue_cube")!.points).toHaveLength(1);
+  });
+
+  it("includes the step it stops at", () => {
+    expect(objectTrails(scenes, 3).find((t) => t.name === "red_cube")!.points).toHaveLength(3);
   });
 });
