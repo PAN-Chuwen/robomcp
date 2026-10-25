@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { Fragment, type ReactNode, useState } from "react";
 import { ForestAxis, ForestMark } from "@/components/ForestPlot";
 import { StatusDot } from "@/components/StatusBadge";
 import { StatusBar } from "@/components/StatusBar";
@@ -27,6 +27,7 @@ export interface ExperimentRow {
   wilson: number[];
   pass1: number | null;
   passK: number | null; // pass^repeats, when repeats > 1
+  group?: string; // rows of one group are contiguous; a header row starts each group
 }
 
 const COLS = "grid-cols-[2.75rem_minmax(11rem,1.1fr)_minmax(14rem,1.6fr)_8.5rem_5.5rem_8.5rem]";
@@ -34,8 +35,10 @@ const COLS = "grid-cols-[2.75rem_minmax(11rem,1.1fr)_minmax(14rem,1.6fr)_8.5rem_
 /**
  * Experiments of a project as a forest plot on one shared axis (success rate + Wilson 95% interval), so
  * harness designs can be compared at a glance; ticking two opens their paired comparison (older = baseline).
+ * With `groups`, a header row (e.g. the task suite) starts each run of rows with the same `group`; selection works
+ * across groups.
  */
-export function ExperimentTable({ rows }: { rows: ExperimentRow[] }) {
+export function ExperimentTable({ rows, groups }: { rows: ExperimentRow[]; groups?: Record<string, ReactNode> }) {
   const router = useRouter();
   const [selected, setSelected] = useState<string[]>([]);
 
@@ -58,66 +61,70 @@ export function ExperimentTable({ rows }: { rows: ExperimentRow[] }) {
             <span className="eyebrow border-b border-line bg-subtle/60 px-2 py-2 text-right" title="all repeats of a (task, seed) succeed">pass^k</span>
             <span className="eyebrow border-b border-line bg-subtle/60 px-2 py-2 pr-4">Progress</span>
           </div>
-          {rows.map((r) => {
+          {rows.map((r, i) => {
+            const header = groups && r.group !== undefined && r.group !== rows[i - 1]?.group ? groups[r.group] : null;
             const on = selected.includes(r.id);
             const finished = (r.byStatus.succeeded ?? 0) + (r.byStatus.failed ?? 0) + (r.byStatus.error ?? 0);
             const cell = `flex flex-col justify-center border-b border-line px-2 py-3 transition-colors group-hover:bg-hover ${on ? "bg-accent-soft" : ""}`;
             return (
-              <div key={r.id} className="group contents">
-                <label className={`${cell} items-end`}>
-                  <input
-                    type="checkbox"
-                    aria-label={`Compare ${r.name ?? r.id}`}
-                    checked={on}
-                    disabled={!on && selected.length >= 2}
-                    onChange={() => toggle(r.id)}
-                    className="size-3.5 cursor-pointer accent-[var(--accent)] disabled:cursor-default"
-                  />
-                </label>
-                <div className={`${cell} min-w-0`}>
-                  <span className="flex items-center gap-2">
-                    <StatusDot status={r.status} />
-                    <Link href={`/experiments/${r.id}`} className="truncate font-medium hover:underline">
-                      {r.name ?? shortId(r.id)}
-                    </Link>
-                  </span>
-                  <span className="mt-0.5 block truncate pl-4 text-xs text-muted">
-                    {r.agent} · {r.suite}
-                    {r.injection ? ` · ${r.injection}` : ""}
-                  </span>
-                </div>
-                <div className={cell}>
-                  <ForestMark rate={r.scored ? r.rate : null} lo={r.wilson[0]} hi={r.wilson[1]} />
-                </div>
-                <span className={`${cell} text-right font-mono text-[12.5px] tabular-nums`}>
-                  {r.scored ? (
-                    <>
-                      <span className="text-[14px] font-semibold">{pct(r.rate)}</span>{" "}
-                      <span className="block text-[11px] text-muted">{pct(r.wilson[0])}–{pct(r.wilson[1])} · {r.successes}/{r.scored}</span>
-                    </>
-                  ) : (
-                    <span className="text-muted">—</span>
-                  )}
-                </span>
-                <span className={`${cell} text-right font-mono text-[12.5px] tabular-nums`} title={r.repeats > 1 ? `k = ${r.repeats} repeats` : "single repeat"}>
-                  {r.repeats > 1 && r.passK !== null ? (
-                    <>
-                      {pct(r.passK)}
-                      <span className="block text-[11px] text-muted">k={r.repeats}</span>
-                    </>
-                  ) : (
-                    <span className="text-muted">—</span>
-                  )}
-                </span>
-                <div className={`${cell} pr-4`}>
-                  <div className="flex flex-col gap-1">
-                    <StatusBar byStatus={r.byStatus} legend={false} />
-                    <span className="font-mono text-[11px] text-muted tabular-nums" title={`created ${formatDate(r.created_at)}`}>
-                      {finished}/{r.episodes} finished
+              <Fragment key={r.id}>
+                {header && <div className="col-span-full border-b border-line bg-subtle/35 px-4 pt-4 pb-2.5">{header}</div>}
+                <div className="group contents">
+                  <label className={`${cell} items-end`}>
+                    <input
+                      type="checkbox"
+                      aria-label={`Compare ${r.name ?? r.id}`}
+                      checked={on}
+                      disabled={!on && selected.length >= 2}
+                      onChange={() => toggle(r.id)}
+                      className="size-3.5 cursor-pointer accent-[var(--accent)] disabled:cursor-default"
+                    />
+                  </label>
+                  <div className={`${cell} min-w-0`}>
+                    <span className="flex items-center gap-2">
+                      <StatusDot status={r.status} />
+                      <Link href={`/experiments/${r.id}`} className="truncate font-medium hover:underline">
+                        {r.name ?? shortId(r.id)}
+                      </Link>
+                    </span>
+                    <span className="mt-0.5 block truncate pl-4 text-xs text-muted">
+                      {r.agent} · {r.suite}
+                      {r.injection ? ` · ${r.injection}` : ""}
                     </span>
                   </div>
+                  <div className={cell}>
+                    <ForestMark rate={r.scored ? r.rate : null} lo={r.wilson[0]} hi={r.wilson[1]} />
+                  </div>
+                  <span className={`${cell} text-right font-mono text-[12.5px] tabular-nums`}>
+                    {r.scored ? (
+                      <>
+                        <span className="text-[14px] font-semibold">{pct(r.rate)}</span>{" "}
+                        <span className="block text-[11px] text-muted">{pct(r.wilson[0])}–{pct(r.wilson[1])} · {r.successes}/{r.scored}</span>
+                      </>
+                    ) : (
+                      <span className="text-muted">—</span>
+                    )}
+                  </span>
+                  <span className={`${cell} text-right font-mono text-[12.5px] tabular-nums`} title={r.repeats > 1 ? `k = ${r.repeats} repeats` : "single repeat"}>
+                    {r.repeats > 1 && r.passK !== null ? (
+                      <>
+                        {pct(r.passK)}
+                        <span className="block text-[11px] text-muted">k={r.repeats}</span>
+                      </>
+                    ) : (
+                      <span className="text-muted">—</span>
+                    )}
+                  </span>
+                  <div className={`${cell} pr-4`}>
+                    <div className="flex flex-col gap-1">
+                      <StatusBar byStatus={r.byStatus} legend={false} />
+                      <span className="font-mono text-[11px] text-muted tabular-nums" title={`created ${formatDate(r.created_at)}`}>
+                        {finished}/{r.episodes} finished
+                      </span>
+                    </div>
+                  </div>
                 </div>
-              </div>
+              </Fragment>
             );
           })}
         </div>
