@@ -2,7 +2,7 @@
 
 import dynamic from "next/dynamic";
 import Link from "next/link";
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { hasWebGL, useDark } from "@/components/browser";
 import type { CameraView, PlaybackClock } from "@/components/replay3d/Scene3D";
 import { SceneView } from "@/components/SceneView";
@@ -66,6 +66,8 @@ export function Race({ panels }: { panels: RacePanel[] }) {
   const scrub = useRef<HTMLDivElement>(null);
   const dragging = useRef(false);
   const dark = useDark();
+  // every lane frames the union of all lanes' swept bounds, so the cameras match side by side
+  const tracks = useMemo(() => panels.flatMap((p) => (p.poses ? [p.poses] : [])), [panels]);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -200,14 +202,14 @@ export function Race({ panels }: { panels: RacePanel[] }) {
       <div className="grid gap-3 md:grid-cols-2">
         {panels.map((p, i) => (
           <Panel key={p.id} panel={p} letter={LETTERS[i]} at={at[i]} rank={order.indexOf(i)} lanes={order.length}
-            clock={clock} view={view} dark={dark} webgl={webgl} playing={playing} />
+            clock={clock} view={view} dark={dark} webgl={webgl} playing={playing} tracks={tracks} />
         ))}
       </div>
     </div>
   );
 }
 
-const Panel = memo(function Panel({ panel: p, letter, at, rank, lanes, clock, view, dark, webgl, playing }: {
+const Panel = memo(function Panel({ panel: p, letter, at, rank, lanes, clock, view, dark, webgl, playing, tracks }: {
   panel: RacePanel;
   letter: string;
   at: At;
@@ -218,6 +220,7 @@ const Panel = memo(function Panel({ panel: p, letter, at, rank, lanes, clock, vi
   dark: boolean;
   webgl: boolean;
   playing: boolean;
+  tracks: PoseTrack[];
 }) {
   const [problem, setProblem] = useState<string | null>(null);
   const step = p.lane && at && at.index >= 0 ? p.lane.steps[at.index] : null;
@@ -242,39 +245,15 @@ const Panel = memo(function Panel({ panel: p, letter, at, rank, lanes, clock, vi
           <div className="grid size-full min-h-[220px] place-items-center px-6 text-center text-sm text-muted">{p.note ?? "Nothing to replay."}</div>
         ) : show3d ? (
           <Scene3D track={p.poses!} clock={clock} ghosts={step?.ghosts ?? []} tcp={p.tcp} view={view} dark={dark} onError={setProblem} lite
-            dpr={playing ? 1 : [1, 1.5]} />
+            dpr={playing ? 1 : [1, 1.5]} frameWith={tracks} />
         ) : step && p.lane.box ? (
           <div className="px-2 pt-10 pb-12">
             <SceneView truth={step.truth} diff={step.diff} box={p.lane.box} belief={step.belief} className="max-h-[300px]" />
           </div>
         ) : null}
 
-        {step && (
-          <>
-            <div className="pointer-events-none absolute top-2 right-2 flex items-center gap-1.5">
-              <span className="rounded-md border border-line bg-panel/90 px-2 py-0.5 font-mono text-[11px] text-fg-2 tabular-nums shadow-[var(--shadow)] backdrop-blur">
-                {step.toolCalls} tool call{step.toolCalls === 1 ? "" : "s"}
-              </span>
-            </div>
-            <div className="pointer-events-none absolute right-2 bottom-2 left-2 flex flex-wrap items-center gap-1.5 rounded-lg border border-line bg-panel/90 px-2 py-1 shadow-[var(--shadow)] backdrop-blur">
-              <span className="font-mono text-[11px] text-muted tabular-nums">step {step.step}</span>
-              <span className="min-w-0 truncate font-mono text-[12px] font-medium text-fg">
-                {step.tool}<span className="font-normal text-muted">({step.args})</span>
-              </span>
-              {step.ok !== null && (
-                <span className={`chip ${step.code ? "text-bad" : ""}`}>
-                  <span className={`size-1.5 rounded-full ${step.code ? "bg-bad" : "bg-good"}`} />
-                  {step.code ?? "ok"}
-                </span>
-              )}
-              {step.by === "harness" && <span className="chip">harness</span>}
-              {step.ghosts.some((g) => g.kind === "diverged") && <span className="chip text-bad">belief ≠ truth</span>}
-            </div>
-          </>
-        )}
-
         {finished && p.status && (
-          <div className={`pointer-events-none absolute top-2 left-2 flex items-center gap-2 rounded-lg border bg-panel/95 px-2.5 py-1 shadow-[var(--shadow)] backdrop-blur ${
+          <div className={`pointer-events-none absolute top-2 left-2 flex items-center gap-2 rounded-lg border bg-panel/95 px-2.5 py-1 shadow-[var(--shadow)] backdrop-blur max-sm:gap-1.5 max-sm:px-2 max-sm:py-0.5 ${
             success ? "border-good/50" : "border-bad/55"}`}>
             <span className={`grid size-4 place-items-center rounded-full text-white ${success ? "bg-good" : p.status === "error" ? "bg-error" : "bg-bad"}`}>
               <svg viewBox="0 0 16 16" className="size-2.5" aria-hidden>
@@ -283,12 +262,39 @@ const Panel = memo(function Panel({ panel: p, letter, at, rank, lanes, clock, vi
                   : <path d="M4.5 4.5 11.5 11.5M11.5 4.5 4.5 11.5" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" />}
               </svg>
             </span>
-            <span className="text-[12.5px] font-semibold">{success ? "Succeeded" : p.status === "error" ? "Errored" : "Failed"}</span>
+            <span className="text-[12.5px] font-semibold max-sm:text-xs">{success ? "Succeeded" : p.status === "error" ? "Errored" : "Failed"}</span>
             {lanes > 1 && rank >= 0 && <span className="font-mono text-[11px] text-muted">done {ordinal(rank + 1)}</span>}
           </div>
         )}
         {problem && <p className="absolute top-10 left-2 text-[11px] text-warn">3D unavailable ({problem}); top-down.</p>}
       </div>
+
+      {/* the current call, under the viewer so it never covers the arm or the tote */}
+      {p.lane && (
+        <div className="flex min-h-9 items-center gap-1.5 border-t border-line px-3 py-1.5">
+          {step ? (
+            <>
+              <span className="shrink-0 font-mono text-[11px] text-muted tabular-nums">step {step.step}</span>
+              <span className="min-w-0 truncate font-mono text-[12px] font-medium text-fg" title={`${step.tool}(${step.args})`}>
+                {step.tool}<span className="font-normal text-muted">({step.args})</span>
+              </span>
+              {step.ok !== null && (
+                <span className={`chip shrink-0 ${step.code ? "text-bad" : ""}`}>
+                  <span className={`size-1.5 rounded-full ${step.code ? "bg-bad" : "bg-good"}`} />
+                  {step.code ?? "ok"}
+                </span>
+              )}
+              {step.by === "harness" && <span className="chip shrink-0 max-sm:hidden">harness</span>}
+              {step.ghosts.some((g) => g.kind === "diverged") && <span className="chip shrink-0 text-bad">belief ≠ truth</span>}
+              <span className="ml-auto shrink-0 pl-1 font-mono text-[11px] text-muted tabular-nums">
+                {step.toolCalls}<span className="max-sm:hidden"> tool</span> call{step.toolCalls === 1 ? "" : "s"}
+              </span>
+            </>
+          ) : (
+            <span className="text-[11px] text-muted">not started</span>
+          )}
+        </div>
+      )}
 
       <dl className="grid grid-cols-4 gap-px border-t border-line bg-line text-center">
         <Metric label="outcome" value={finished && p.status ? (success ? "✓" : "✗") : "…"} tone={finished && p.status ? (success ? "good" : "bad") : undefined} />

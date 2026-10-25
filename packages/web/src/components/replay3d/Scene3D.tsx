@@ -8,6 +8,7 @@ import { ContactShadows, Edges, Environment, Grid, Lightformer, Line, OrbitContr
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
+import { fitView, type Sphere, sweptSpheres } from "@/lib/camera";
 import { frameAt, POSE_STRIDE, type PoseTrack, rotate, samplePose, stepEndMask } from "@/lib/poses";
 import { type BuiltBody, loadModel } from "./buildModel";
 
@@ -46,15 +47,40 @@ interface Props {
   lite?: boolean;
   /** Pixel ratio override, e.g. 1 while several canvases play at once. */
   dpr?: number | [number, number];
+  /** Tracks whose swept bounds the overview and top cameras frame (default: this track); the race passes every lane's. */
+  frameWith?: PoseTrack[];
 }
 
 /** MuJoCo world (z up) → three.js world (y up): the root group is rotated by −90° about x. */
 const toThree = (p: readonly number[]) => new THREE.Vector3(p[0], p[2], -p[1]);
 const TARGET = [0.15, 0.07, 0.06];
-const PRESETS: Record<Exclude<CameraView, "follow">, { pos: number[]; target: number[] }> = {
+type Preset = { pos: number[]; target: number[] };
+type Presets = Record<Exclude<CameraView, "follow">, Preset>;
+/** Fallback framing (before the model loads); the fitted presets replace it. */
+const PRESETS: Presets = {
   overview: { pos: [0.7, -0.44, 0.44], target: TARGET },
   top: { pos: [0.1395, 0.07, 0.95], target: [0.14, 0.07, 0] },
 };
+const FOV = 30;
+// Directions from the target to the camera, and the screen-up hint, of the two fitted presets (MuJoCo frame).
+const OVERVIEW_DIR = [0.55, -0.51, 0.38];
+const TOP_DIR = [-0.0005, 0, 1]; // a hair off vertical keeps the orbit controls out of their singularity
+const TOP_UP = [1, 0, 0]; // the workspace (+x, away from the base) at the top of the screen
+
+/** Each body's bounding sphere in its own frame, from its merged geometry (one sphere around all its parts). */
+function bodySpheres(bodies: BuiltBody[]): Map<string, Sphere> {
+  const out = new Map<string, Sphere>();
+  for (const b of bodies) {
+    if (b.name === "world" || b.parts.length === 0) continue;
+    const parts = b.parts.map((p) => {
+      p.geometry.computeBoundingSphere();
+      return p.geometry.boundingSphere!;
+    });
+    const all = parts.reduce((acc, sp) => acc.union(sp), parts[0].clone());
+    out.set(b.name, { center: [all.center.x, all.center.y, all.center.z], radius: all.radius });
+  }
+  return out;
+}
 const FOLLOW = toThree([0.26, -0.24, 0.16]);
 const CUBE = 0.024;
 
@@ -81,12 +107,13 @@ interface Scratch {
   lastTip: THREE.Vector3;
   delta: THREE.Vector3;
   view: CameraView | null; // the view the camera last settled on
+  presets: Presets | null; // the framing it settled with (refit when the canvas resizes)
   anim: null | { t: number; fromPos: THREE.Vector3; fromTarget: THREE.Vector3; toPos: THREE.Vector3; toTarget: THREE.Vector3 };
 }
 
 type Controls = { target: THREE.Vector3; update: () => void };
 
-function Rig({ bodies, track, clock, ghosts, tcp, view, dark, placeLabel }: Props & {
+function Rig({ bodies, track, clock, ghosts, tcp, view, dark, placeLabel, frameWith }: Props & {
   bodies: BuiltBody[];
   placeLabel: (k: number, x: number, y: number, visible: boolean) => void;
 }) {
@@ -96,8 +123,20 @@ function Rig({ bodies, track, clock, ghosts, tcp, view, dark, placeLabel }: Prop
   const ring = useRef<THREE.Mesh>(null);
   const scratch = useRef<Scratch>({
     pose: new Float64Array(POSE_STRIDE), q: [1, 0, 0, 0], w: [0, 0, 0], tip: new THREE.Vector3(),
-    lastTip: new THREE.Vector3(), delta: new THREE.Vector3(), view: null, anim: null,
+    lastTip: new THREE.Vector3(), delta: new THREE.Vector3(), view: null, presets: null, anim: null,
   });
+
+  // Fit the overview and top cameras to everything the episode sweeps through, at this canvas's aspect, so the
+  // arm at the top of its look pose and the far side of the tote stay in frame in small lanes and on phones.
+  const spheres = useMemo(() => bodySpheres(bodies), [bodies]);
+  const swept = useMemo(() => sweptSpheres(frameWith ?? [track], spheres), [frameWith, track, spheres]);
+  const aspect = useThree((s) => (s.size.height > 0 ? s.size.width / s.size.height : 1.6));
+  const presets = useMemo((): Presets => {
+    if (!swept) return PRESETS;
+    const o = fitView(swept, OVERVIEW_DIR, [0, 0, 1], FOV, aspect);
+    const t = fitView(swept, TOP_DIR, TOP_UP, FOV, aspect);
+    return { overview: { pos: o.pos, target: o.target }, top: { pos: t.pos, target: t.target } };
+  }, [swept, aspect]);
 
   const hold = useMemo(() => stepEndMask(track), [track]);
   // label anchors (three.js world, 3.5 cm above each ghost), projected to the screen every frame
@@ -174,14 +213,17 @@ function Rig({ bodies, track, clock, ghosts, tcp, view, dark, placeLabel }: Prop
     const controls = state.controls as unknown as Controls | null;
     if (!controls) return;
     const cam = state.camera;
-    if (sc.view !== view) {
+    if (sc.view !== view || (view !== "follow" && sc.presets !== presets)) {
+      const first = sc.view === null;
       sc.view = view;
+      sc.presets = presets;
       const toPos = new THREE.Vector3(), toTarget = new THREE.Vector3();
       if (view !== "follow") {
-        toPos.copy(toThree(PRESETS[view].pos));
-        toTarget.copy(toThree(PRESETS[view].target));
+        toPos.copy(toThree(presets[view].pos));
+        toTarget.copy(toThree(presets[view].target));
       }
-      sc.anim = { t: 0, fromPos: cam.position.clone(), fromTarget: controls.target.clone(), toPos, toTarget };
+      // the first framing snaps (no fly-in from the fallback); later changes animate
+      sc.anim = { t: first ? 1 : 0, fromPos: cam.position.clone(), fromTarget: controls.target.clone(), toPos, toTarget };
     }
     const a = sc.anim;
     if (a) {
@@ -194,6 +236,7 @@ function Rig({ bodies, track, clock, ghosts, tcp, view, dark, placeLabel }: Prop
       cam.position.lerpVectors(a.fromPos, a.toPos, e);
       controls.target.lerpVectors(a.fromTarget, a.toTarget, e);
       if (a.t >= 1) sc.anim = null;
+      else state.invalidate(); // keep a demand-driven canvas rendering until the move settles
     } else if (view === "follow") {
       sc.delta.subVectors(sc.tip, sc.lastTip);
       cam.position.add(sc.delta);
@@ -294,6 +337,16 @@ function Stage({ dark, lite = false }: { dark: boolean; lite?: boolean }) {
   );
 }
 
+/** Long text on canvases at least 28rem wide, the short form (or nothing) below. */
+function wide(long: string, short: string | null) {
+  return (
+    <>
+      <span className="@max-md:hidden">{long}</span>
+      {short && <span className="@md:hidden">{short}</span>}
+    </>
+  );
+}
+
 /** The canvas, loaded with next/dynamic (ssr: false) by the replay. */
 export default function Scene3D(props: Props) {
   const [bodies, setBodies] = useState<BuiltBody[] | null>(null);
@@ -316,7 +369,7 @@ export default function Scene3D(props: Props) {
   }, [onError, props.track.scene]);
 
   return (
-    <div className="relative size-full">
+    <div className="@container relative size-full">
       <Canvas
         dpr={props.dpr ?? (props.lite ? [1, 1.5] : [1, 2])}
         frameloop={props.lite ? "demand" : "always"}
@@ -328,19 +381,20 @@ export default function Scene3D(props: Props) {
         }}
       >
         <OrbitControls makeDefault target={toThree(TARGET).toArray()} enableDamping dampingFactor={0.12}
-          minDistance={0.12} maxDistance={1.6} maxPolarAngle={Math.PI / 2 - 0.04} />
+          minDistance={0.12} maxDistance={3} maxPolarAngle={Math.PI / 2 - 0.04} />
         <Stage dark={props.dark} lite={props.lite} />
         {props.lite && <DemandDriver clock={props.clock} view={props.view} />}
         {bodies && <Rig {...props} bodies={bodies} placeLabel={placeLabel} />}
       </Canvas>
       {bodies && ghosts.map((g, k) => (
         <div key={g.name} ref={(el) => { labels.current[k] = el; }} style={{ transform: "translate(-9999px, 0)" }}
-          className={`pointer-events-none absolute top-0 left-0 rounded-md border bg-panel/95 px-1.5 py-0.5 font-mono text-[10.5px] whitespace-nowrap text-fg shadow-sm backdrop-blur ${
+          className={`pointer-events-none absolute top-0 left-0 rounded-md border bg-panel/95 px-1.5 py-0.5 font-mono text-[10.5px] whitespace-nowrap text-fg shadow-sm backdrop-blur @max-md:text-[9.5px] ${
             g.kind === "diverged" ? "border-bad/50" : "border-accent/50"}`}>
+          {/* small canvases (race lanes, phones) get the short form */}
           {g.kind === "diverged" ? (
-            <><span className="text-bad">agent believes</span> · {g.inTray ? "in tray" : "here"} · seen step {g.seenAt ?? "—"}</>
+            <><span className="text-bad">{wide("agent believes", "believed")}</span>{wide(` · ${g.inTray ? "in tray" : "here"}`, null)} · {wide("seen step", "step")} {g.seenAt ?? "—"}</>
           ) : (
-            <><span className="text-accent">believed until this read</span> · seen step {g.seenAt ?? "—"}</>
+            <><span className="text-accent">{wide("believed until this read", "was believed")}</span> · {wide("seen step", "step")} {g.seenAt ?? "—"}</>
           )}
         </div>
       ))}
