@@ -32,9 +32,9 @@ HIDDEN_TOOLS = {"look", "start_recording", "save_recording", "reset_scene"}  # h
 EXECUTOR_PROMPT = """你控制一台桌面机械臂（MuJoCo 仿真）。坐标单位是米：+x 向前，+y 向左，z 向上，桌面 z=0。
 规则：
 1. 先调用 get_scene 看清场景，只操作场景里真实存在的物体。
-2. 优先用 pick + place_in_tray / place_at 这些技能，move_to 只在必要时用。
-3. 每个技能都会返回 ok、message 和最新场景；ok=false 时根据 message 调整，不要假装成功。
-4. 任务做不到（比如物体不存在、够不到）就停止并说明原因。
+2. 优先用 pick + place_in_tray / place_at 这些技能，move_to 只在必要时用；托盘、箱子都用 place_in_tray。
+3. 每个技能都会返回 ok、message、error（失败码）和最新场景；ok=false 时根据 error 和 message 调整，不要假装成功。
+4. 任务或其中一部分做不到（比如物体不存在、够不到、反复抓不起来），调用 report_infeasible 说明原因，然后停止。
 5. 完成后用一两句话说明结果，不要再调用工具。"""
 
 PLANNER_PROMPT = """你是机械臂任务的规划者。根据任务和当前场景，判断任务能否完成，并写出步骤。
