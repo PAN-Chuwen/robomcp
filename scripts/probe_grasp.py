@@ -4,7 +4,7 @@
 """
 import math
 import numpy as np, mujoco
-from robomcp.sim import TabletopSim, APPROACH_HEIGHT
+from robomcp.sim import TabletopSim, APPROACH_HEIGHT, SkillError
 
 sim = TabletopSim()
 LAYOUT = {"red_cube": (0.20, 0.06), "green_cube": (0.24, -0.08), "blue_cube": (0.15, -0.10)}
@@ -20,8 +20,11 @@ def trial(yaw_deg=0.0, dx=0.0, dy=0.0, grip_yaw=None):
     x, y, z = sim.object_state("red_cube").position
     tx, ty = x + dx, y + dy
     sim.set_gripper(True)
-    sim._move_joints(sim.solve_ik([tx, ty, z + APPROACH_HEIGHT], yaw=grip_yaw))
-    sim._move_joints(sim.solve_ik([tx, ty, z + 0.002], yaw=grip_yaw), 0.8)
+    try:
+        sim._move_joints(sim.solve_ik([tx, ty, z + APPROACH_HEIGHT], yaw=grip_yaw))
+        sim._move_joints(sim.solve_ik([tx, ty, z + 0.002], yaw=grip_yaw), 0.8)
+    except SkillError as e:  # a jaw landed on the cube: the arm stalls on the way down
+        return e.code, float("nan"), 0.0
     sim.set_gripper(False)
     sim._move_joints(sim.solve_ik([tx, ty, z + APPROACH_HEIGHT], yaw=grip_yaw), 0.8)
     held = sim.held_object() == "red_cube"
@@ -35,11 +38,11 @@ for yd in [0, 10, 20, 30, 40, 45]:
     h, off, _ = trial(yaw_deg=yd)
     print(f"yaw {yd:>3}°  held={h}  cube-tip offset={off*1000:.1f} mm")
 
-print("== grasp target error, along / across radial direction ==")
+print("== grasp target error, along / across radial direction (✓ held, ✗ missed, B blocked on the cube) ==")
 x, y = LAYOUT["red_cube"]; r = np.array([x, y]) / np.hypot(x, y); t = np.array([-r[1], r[0]])
 for name, d in (("radial", r), ("tangential", t)):
     row = []
     for e in [0, 3, 6, 9, 12, 15, 18]:
         res = [trial(dx=s * e / 1000 * d[0], dy=s * e / 1000 * d[1])[0] for s in (1, -1)]
-        row.append(f"{e}mm:{''.join('✓' if h else '✗' for h in res)}")
+        row.append(f"{e}mm:{''.join('B' if h == 'blocked' else '✓' if h else '✗' for h in res)}")
     print(f"{name:<11}", "  ".join(row))
