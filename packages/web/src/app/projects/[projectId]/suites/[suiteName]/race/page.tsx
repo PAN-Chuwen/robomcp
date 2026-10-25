@@ -7,7 +7,7 @@ import { getAllEpisodes, getProject, getProjectExperiments, getVersions } from "
 import { api, getArtifact } from "@/lib/api/server";
 import { metric } from "@/lib/metrics";
 import { poseTrackFromLog, tcpOffset } from "@/lib/poses";
-import { MAX_LANES, pickRaceExperiments, raceLane, raceQuery, raceSpace } from "@/lib/race";
+import { contested, firstContested, MAX_LANES, outcomeSplits, pickRaceExperiments, raceLane, raceQuery, raceSpace } from "@/lib/race";
 import { joinRun } from "@/lib/run";
 import { configText, groupBySuite, perturbationChips, runLabels, suiteFromSlug, suiteSlug } from "@/lib/suites";
 
@@ -41,11 +41,17 @@ export default async function RacePage({ params, searchParams }: PageProps<"/pro
   })));
   const selected = pickRaceExperiments(group.experiments, all(sp.e).filter(Boolean));
   const space = raceSpace(selected);
-  const task = group.tasks.find((t) => t === first(sp.task)) ?? group.tasks[0] ?? null;
-  const seedAsked = int(first(sp.seed));
-  const seed = seedAsked !== null && space.seeds.includes(seedAsked) ? seedAsked : (space.seeds[0] ?? null);
   const repeatAsked = int(first(sp.repeat)) ?? 0;
   const repeat = repeatAsked >= 0 && repeatAsked < space.repeats ? repeatAsked : 0;
+  // Without an explicit choice, open on a (task, seed) where the racing harnesses disagree: that is the race worth watching.
+  const laneEpisodes = await Promise.all(selected.map((e) => getAllEpisodes(e.id)));
+  const splits = outcomeSplits(laneEpisodes, repeat);
+  const askedTask = group.tasks.find((t) => t === first(sp.task)) ?? null;
+  const seedAsked = int(first(sp.seed));
+  const fallback = firstContested(splits, askedTask ? [askedTask] : group.tasks, space.seeds);
+  const task = askedTask ?? fallback.task;
+  const seed = seedAsked !== null && space.seeds.includes(seedAsked) ? seedAsked : fallback.seed;
+  const taskContested = (t: string) => space.seeds.some((s) => contested(splits.get(`${t}:${s}`)));
   const ids = selected.map((e) => e.id);
   const base = `/projects/${projectId}/suites/${suiteSlug(group.name)}`;
   const href = (q: { task?: string | null; seed?: number | null; repeat?: number | null }) =>
@@ -54,9 +60,9 @@ export default async function RacePage({ params, searchParams }: PageProps<"/pro
   const client = await api();
   let goal: string | null = null;
   const panels: RacePanel[] = await Promise.all(
-    selected.map(async (e): Promise<RacePanel> => {
+    selected.map(async (e, i): Promise<RacePanel> => {
       const agent = agents.get(e.agent_version_id);
-      const ep = (await getAllEpisodes(e.id)).find((x) => x.task_key === task && x.seed === seed && x.repeat_index === repeat) ?? null;
+      const ep = laneEpisodes[i].find((x) => x.task_key === task && x.seed === seed && x.repeat_index === repeat) ?? null;
       const common = {
         id: e.id,
         label: labels.get(e.id) ?? e.name ?? e.id.slice(0, 8),
@@ -104,17 +110,24 @@ export default async function RacePage({ params, searchParams }: PageProps<"/pro
 
         <section className="pane flex flex-col gap-3 px-4 py-3">
           <Picker label="Task">
-            {group.tasks.map((t) => <Chip key={t} href={href({ task: t })} active={t === task} mono>{t}</Chip>)}
+            {group.tasks.map((t) => (
+              <Chip key={t} href={`${base}/race${raceQuery({ task: t, repeat, experiments: ids })}`} active={t === task} mono contested={taskContested(t)}>{t}</Chip>
+            ))}
           </Picker>
           <div className="flex flex-wrap gap-x-6 gap-y-3">
             <Picker label="Seed">
-              {space.seeds.map((s) => <Chip key={s} href={href({ seed: s })} active={s === seed} mono>{s}</Chip>)}
+              {space.seeds.map((s) => (
+                <Chip key={s} href={href({ seed: s })} active={s === seed} mono contested={contested(splits.get(`${task}:${s}`))}>{s}</Chip>
+              ))}
             </Picker>
             {space.repeats > 1 && (
               <Picker label="Repeat">
                 {Array.from({ length: space.repeats }, (_, r) => <Chip key={r} href={href({ repeat: r })} active={r === repeat} mono>r{r}</Chip>)}
               </Picker>
             )}
+            <span className="flex items-center gap-1.5 self-center text-[11px] text-muted">
+              <span className="size-1.5 rounded-full bg-bad" /> the lanes disagree: some succeed, some fail
+            </span>
           </div>
           <form action={`${base}/race`} className="flex flex-wrap items-end gap-2 border-t border-line pt-3">
             {task && <input type="hidden" name="task" value={task} />}
@@ -159,12 +172,20 @@ function Picker({ label, children }: { label: string; children: React.ReactNode 
   );
 }
 
-function Chip({ href, active, mono, children }: { href: string; active: boolean; mono?: boolean; children: React.ReactNode }) {
+function Chip({ href, active, mono, contested, children }: {
+  href: string;
+  active: boolean;
+  mono?: boolean;
+  contested?: boolean;
+  children: React.ReactNode;
+}) {
   return (
     <Link href={href} scroll={false} aria-current={active ? "true" : undefined}
-      className={`rounded-md px-2 py-0.5 text-xs transition-colors ${mono ? "font-mono" : ""} ${
+      title={contested ? "the racing harnesses disagree here" : undefined}
+      className={`inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-xs transition-colors ${mono ? "font-mono" : ""} ${
         active ? "bg-fg text-panel" : "bg-subtle text-fg-2 hover:bg-hover hover:text-fg"}`}>
       {children}
+      {contested && <span aria-label="outcomes differ" className="size-1.5 rounded-full bg-bad" />}
     </Link>
   );
 }

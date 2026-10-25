@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { poseTrackFromLog } from "./poses";
-import { argsText, laneAt, pickRaceExperiments, raceDuration, raceLane, raceQuery, raceSpace, stepCode } from "./race";
+import { argsText, contested, firstContested, laneAt, outcomeSplits, pickRaceExperiments, raceDuration, raceLane, raceQuery, raceSpace, stepCode } from "./race";
 import { joinRun } from "./run";
 import { STEP_S_WITHOUT_POSES } from "./timeline";
 
@@ -88,5 +88,28 @@ describe("pickRaceExperiments", () => {
   it("writes the query with one e per experiment", () => {
     expect(raceQuery({ task: "red", seed: 2, repeat: 0, experiments: ["a", "b"] })).toBe("?task=red&seed=2&e=a&e=b");
     expect(raceQuery({})).toBe("");
+  });
+});
+
+describe("where the harnesses disagree", () => {
+  const ep = (task_key: string, seed: number, status: string, repeat_index = 0) => ({ task_key, seed, repeat_index, status });
+  const lanes = [
+    [ep("red", 1, "succeeded"), ep("red", 2, "succeeded"), ep("all", 1, "succeeded"), ep("red", 1, "failed", 1)],
+    [ep("red", 1, "succeeded"), ep("red", 2, "failed"), ep("all", 1, "error")],
+  ];
+
+  it("counts outcomes per (task, seed) at one repeat, ignoring unscored episodes", () => {
+    const s = outcomeSplits(lanes, 0);
+    expect(s.get("red:2")).toEqual({ succeeded: 1, failed: 1 });
+    expect(s.get("all:1")).toEqual({ succeeded: 1, failed: 0 });
+    expect(contested(s.get("red:2"))).toBe(true);
+    expect(contested(s.get("red:1"))).toBe(false);
+    expect(contested(undefined)).toBe(false);
+  });
+
+  it("opens on the first contested cell, else the first task and seed", () => {
+    expect(firstContested(outcomeSplits(lanes, 0), ["all", "red"], [1, 2])).toEqual({ task: "red", seed: 2 });
+    expect(firstContested(outcomeSplits(lanes, 1), ["all", "red"], [1, 2])).toEqual({ task: "all", seed: 1 });
+    expect(firstContested(new Map(), [], [])).toEqual({ task: null, seed: null });
   });
 });

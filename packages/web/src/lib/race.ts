@@ -135,3 +135,44 @@ export function raceQuery(q: { task?: string | null; seed?: number | null; repea
   const s = u.toString();
   return s ? `?${s}` : "";
 }
+
+// --- where the harnesses disagree -----------------------------------------------------------------------------
+
+export interface OutcomeLike {
+  task_key: string;
+  seed: number;
+  repeat_index: number;
+  status: string;
+}
+
+/**
+ * For each (task, seed) at one repeat: how many racing experiments succeeded and failed there. A cell with both
+ * is contested: watching it shows where one harness design recovers and another does not.
+ * @param lanes one episode list per racing experiment
+ */
+export function outcomeSplits(lanes: OutcomeLike[][], repeat: number): Map<string, { succeeded: number; failed: number }> {
+  const out = new Map<string, { succeeded: number; failed: number }>();
+  for (const episodes of lanes) {
+    for (const e of episodes) {
+      if (e.repeat_index !== repeat || (e.status !== "succeeded" && e.status !== "failed")) continue;
+      const k = `${e.task_key}:${e.seed}`;
+      const c = out.get(k) ?? { succeeded: 0, failed: 0 };
+      if (e.status === "succeeded") c.succeeded += 1;
+      else c.failed += 1;
+      out.set(k, c);
+    }
+  }
+  return out;
+}
+
+export const contested = (c: { succeeded: number; failed: number } | undefined) => Boolean(c && c.succeeded && c.failed);
+
+/** The first contested (task, seed) in task, then seed order; else the first task and seed. */
+export function firstContested(
+  splits: Map<string, { succeeded: number; failed: number }>,
+  tasks: string[],
+  seeds: number[],
+): { task: string | null; seed: number | null } {
+  for (const task of tasks) for (const seed of seeds) if (contested(splits.get(`${task}:${seed}`))) return { task, seed };
+  return { task: tasks[0] ?? null, seed: seeds[0] ?? null };
+}
