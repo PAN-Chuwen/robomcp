@@ -1,6 +1,18 @@
 # Development
 
-Active work only; see `docs/platform-plan.md` for the plan.
+Active work only; see `docs/platform-plan.md` and `docs/scenarios-plan.md` for the plans.
+
+## Scenarios, phase A (from `scenarios-plan.md`)
+
+- [ ] Contact monitor per skill (arm vs table / tray / obstacles / other objects, steps + peak force): truth gets
+      bodies, observation gets joint tracking error and stall
+- [ ] Failure codes on skill results (`grasp_missed`, `blocked`, `unreachable`, `ik_residual`, `dropped`,
+      `gate_blocked`); a stalled approach must not report `grasp missed`
+- [ ] IK accepts up to 10 mm residual while the grasp budget is 6 mm: tighten to ≤ 4 mm or re-seed, rerun
+      `probe_grasp.py`
+- [ ] Reachability map per model hash; safety gate and scene generator use it instead of the `WORKSPACE` box
+- [ ] Episode metrics: collision steps, peak force, path length, sim time, tokens; then rerun the eval (ideal and
+      delayed slip)
 
 ## M1: platform skeleton
 

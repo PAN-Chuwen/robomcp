@@ -16,8 +16,9 @@ robomcp/
 ├── examples/
 │   ├── loop_before_function_calling.py   # agent loop with regex-parsed text actions (offline demo)
 │   └── loop_with_function_calling.py     # same loop with structured tool calls
-├── docs/                           # platform-plan.md, development.md, engineering-notes.md
-├── scripts/probe_*.py              # measured mechanisms: grasp tolerance, camera, gripper signal
+├── docs/                           # platform-plan.md, scenarios-plan.md, development.md, engineering-notes.md
+├── scripts/probe_*.py              # measured mechanisms: grasp tolerance, camera, gripper signal,
+│                                   #   obstacle contacts, cloth cost and pinch
 ├── tests/
 │   ├── test_replay.py              # replay reproduces scripted runs, flags the first divergent step
 │   ├── test_safety.py              # gate blocks unsafe coordinates before anything moves
@@ -171,5 +172,6 @@ API key: `DEEPSEEK_API_KEY` or `GEMINI_API_KEY` in `.env` (gitignored); on macOS
 
 - `README.md` — overview, results table, how to run
 - `docs/platform-plan.md` — SaaS platform plan, measured mechanisms, milestones
+- `docs/scenarios-plan.md` — obstacles, cloth and other arm concerns: probes, phases, order
 - `docs/development.md` — active todos
 - `docs/engineering-notes.md` — motivation / difficulty / resolution per decision, architecture (interview prep); add an entry for every notable change
