@@ -73,7 +73,7 @@ describe("frameAt / stepAt", () => {
   });
 
   it("holds the last pose of a step through the gap instead of blending into the next step", () => {
-    const track = { bodies: [], times: [0, 1, 1], clock: [0, 1, 2], data: [], stepStart: [0, 2], stepEnd: [1, 2] };
+    const track = { scene: "tabletop", bodies: [], times: [0, 1, 1], clock: [0, 1, 2], data: [], stepStart: [0, 2], stepEnd: [1, 2] };
     const hold = stepEndMask(track);
     expect([...hold]).toEqual([0, 1, 1]);
     expect(frameAt(track.clock, 0.5, hold)).toEqual({ i: 0, alpha: 0.5 });
@@ -92,7 +92,7 @@ describe("frameAt / stepAt", () => {
 
 describe("samplePose", () => {
   it("lerps positions and takes the short way round for quaternions", () => {
-    const track = { bodies: ["a"], times: [0, 1], clock: [0, 1], stepStart: [0], stepEnd: [1],
+    const track = { scene: "tabletop", bodies: ["a"], times: [0, 1], clock: [0, 1], stepStart: [0], stepEnd: [1],
       data: [0, 0, 0, 1, 0, 0, 0, 2, 0, 0, -1, 0, 0, 0] }; // same rotation, opposite sign
     const out = [0, 0, 0, 0, 0, 0, 0];
     samplePose(track, 0, 0.5, 0, out);
@@ -124,5 +124,20 @@ describe("rotate / tcpOffset", () => {
       const p = [pose[0] + w[0], pose[1] + w[1], pose[2] + w[2]];
       expect(Math.hypot(p[0] - tcps[s][0], p[1] - tcps[s][1], p[2] - tcps[s][2])).toBeLessThan(0.003);
     });
+  });
+});
+
+describe("pose track scene", () => {
+  const log = (header: object) =>
+    [JSON.stringify({ kind: "episode", pose_bodies: ["red_cube"], ...header }),
+     JSON.stringify({ kind: "step", step: 0, poses: [[0, 0.2, 0, 0.012, 1, 0, 0, 0]] })].join("\n");
+
+  it("comes from the episode header, defaulting to tabletop for older logs", () => {
+    expect(poseTrackFromLog(log({ scene: "kitting" }), [0])?.scene).toBe("kitting");
+    expect(poseTrackFromLog(log({}), [0])?.scene).toBe("tabletop");
+  });
+
+  it("never lets a header steer the model path", () => {
+    expect(poseTrackFromLog(log({ scene: "../../etc" }), [0])?.scene).toBe("tabletop");
   });
 });

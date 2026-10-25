@@ -13,6 +13,8 @@ export const POSE_STRIDE = 7; // x y z qw qx qy qz
 export const STEP_GAP_S = 0.45;
 
 export interface PoseTrack {
+  /** Sim scene the episode ran in (header `scene`; logs before scenes existed are "tabletop"). */
+  scene: string;
   bodies: string[];
   /** Simulation time of each frame (s). */
   times: number[];
@@ -53,7 +55,8 @@ export function poseTrackFromLog(logText: string, stepNumbers: number[], maxHz =
   if (byStep.size === 0) return null;
 
   const minDt = 1 / maxHz - 1e-6;
-  const track: PoseTrack = { bodies, times: [], clock: [], data: [], stepStart: [], stepEnd: [] };
+  const scene = typeof header.scene === "string" && /^[a-z0-9_-]+$/.test(header.scene) ? header.scene : "tabletop";
+  const track: PoseTrack = { scene, bodies, times: [], clock: [], data: [], stepStart: [], stepEnd: [] };
   let clock = 0;
   let lastT: number | null = null;
   stepNumbers.forEach((n, i) => {

@@ -7,7 +7,7 @@ describe("stepEnds", () => {
   });
 
   it("reads each step's last frame on the playback clock", () => {
-    const track = { bodies: [], times: [0, 1, 2], clock: [0, 1.5, 3], data: [], stepStart: [0, 1, 2], stepEnd: [0, 1, 2] };
+    const track = { scene: "tabletop", bodies: [], times: [0, 1, 2], clock: [0, 1.5, 3], data: [], stepStart: [0, 1, 2], stepEnd: [0, 1, 2] };
     expect(stepEnds(track, 3)).toEqual([0, 1.5, 3]);
   });
 });
