@@ -20,7 +20,12 @@ mkdirSync(out, { recursive: true });
 
 const VIEWPORTS = { desktop: { width: 1440, height: 900 }, phone: { width: 400, height: 860 } };
 
-const browser = await chromium.launch({ executablePath: chrome, headless: true });
+// WebGL for the 3D replay: headless Chrome has no GPU, so use SwiftShader through ANGLE.
+const browser = await chromium.launch({
+  executablePath: chrome,
+  headless: true,
+  args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"],
+});
 try {
   // Discover the pages once, on a desktop dark context.
   const ctx = await browser.newContext({ viewport: VIEWPORTS.desktop, colorScheme: "dark" });
@@ -75,10 +80,12 @@ try {
         await p.waitForLoadState("networkidle");
         if (name === "episode") {
           await p.locator("body").click({ position: { x: 1, y: 1 } });
-          await p.keyboard.press("End"); // the last step: where the eval check reads the scene
+          if (process.env.EPISODE_STEP) await p.goto(`${url}#step-${process.env.EPISODE_STEP}`);
+          else await p.keyboard.press("End"); // the last step: where the eval check reads the scene
+          await p.waitForTimeout(Number(process.env.SETTLE_MS ?? 4000)); // model load + camera settle
         }
         const file = join(out, `${name}-${vp}-${scheme}.png`);
-        await p.screenshot({ path: file, fullPage: true });
+        await p.screenshot({ path: file, fullPage: true, timeout: 120000 });
         console.log(file);
       }
       await c.close();
