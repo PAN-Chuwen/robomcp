@@ -429,6 +429,21 @@ sim worker 每个 episode 一个进程，环境通过 MCP 对外，外部 agent 
   - 四路 race 的 HTML（开发模式，未压缩）：最长任务 1.3 MB，最短 0.55 MB。
   - web vitest 99 → 128 个；lint、类型检查通过。
 
+### 27. 页面一直闪：MuJoCo 的日志文件在触发前端热重载
+
+- **我的问题**："something went wrong, glitching"
+- **一开始的方案**：无。实验跑起来之后页面一直在闪，没有任何报错页。
+- **遇到的问题**：
+  - 开发服务器日志里有 2689 次 "Compiled"，同时浏览器反复报 "The server could not finish this Suspense boundary"。
+  - 查最近一分钟改过的文件，.next 以外只有仓库根目录的 `MUJOCO_LOG.TXT`。
+  - 根因：worker 用相机渲染深度图时，MuJoCo 每一帧都会警告 "ARB_clip_control unavailable"。默认的警告处理会把这条警告追加写进当前目录的 `MUJOCO_LOG.TXT`，而 worker 是从仓库根目录启动的。`next dev` 监视着这个目录，每写一次就重新编译，打开的页面也跟着刷新一次。渲染被刷新打断，才出现了那些 Suspense 报错。
+- **考虑过的方案**：
+  - 设置 turbopack 的 root，让它不监视上级目录：要改框架配置，改完开发服务器会重启。
+  - 换一个目录启动 worker：平台配置要从当前目录读 `.env`，换目录就读不到了。
+  - 在源头接管 MuJoCo 的警告，交给 Python logging：只改一行，与在哪个目录启动无关。最后选了这个。
+- **最后的方案**：`89a1051`，在 `src/robomcp/sim.py` 的模块级调用 `mujoco.set_mju_user_warning(...)`；`.gitignore` 加上 `MUJOCO_LOG.TXT`。正在运行的 worker 不用重启：每一集都会新起一个 MCP server 子进程，自然用上新代码。
+- **数据**：修复后 `MUJOCO_LOG.TXT` 不再生成；30 秒内重新编译 0 次（修复前一直在刷）；robomcp 38 个测试通过。
+
 ## 面试可能问到的
 
 - **为什么不让 LLM 直接控制关节？** 见第 1 条。分层（System 2 规划 + System 1 执行）也是业界主流（Gemini Robotics-ER + VLA、π0.5、GR00T N1）。
