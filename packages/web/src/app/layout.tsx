@@ -1,7 +1,11 @@
 import type { Metadata, Viewport } from "next";
+import { Geist, Geist_Mono } from "next/font/google";
 import Link from "next/link";
 import { getMe } from "@/lib/api/server";
 import "./globals.css";
+
+const sans = Geist({ subsets: ["latin"], variable: "--font-geist-sans" });
+const mono = Geist_Mono({ subsets: ["latin"], variable: "--font-geist-mono" });
 
 export const metadata: Metadata = {
   title: { default: "RoboMCP", template: "%s · RoboMCP" },
@@ -10,15 +14,15 @@ export const metadata: Metadata = {
 
 export const viewport: Viewport = {
   themeColor: [
-    { media: "(prefers-color-scheme: dark)", color: "#0f1413" },
-    { media: "(prefers-color-scheme: light)", color: "#f5f7f6" },
+    { media: "(prefers-color-scheme: dark)", color: "#0a0c0c" },
+    { media: "(prefers-color-scheme: light)", color: "#f6f7f7" },
   ],
 };
 
 export default async function RootLayout({ children }: LayoutProps<"/">) {
   const me = await getMe();
   return (
-    <html lang="en">
+    <html lang="en" className={`${sans.variable} ${mono.variable}`}>
       <body className="min-h-dvh">
         <header className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-line px-4 py-2.5 sm:px-5">
           <Link href="/" className="font-semibold tracking-wide no-underline">

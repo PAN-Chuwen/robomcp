@@ -1,51 +1,102 @@
 @import "tailwindcss";
 
-/* Palette and type of the console / replay pages (src/robomcp/agent/replay.html), plus a light variant. */
+/*
+ * Design tokens. Graphite neutrals, one teal-cyan accent for interaction and estimates, and a reserved status
+ * palette (succeeded / failed / error) validated for colour-vision deficiency on both surfaces (worst all-pairs
+ * deutan ΔE ≥ 9). Status colours always come with a glyph or label, never colour alone.
+ */
 :root {
-  --bg: #0f1413;
-  --panel: #172020;
-  --line: #26302f;
-  --fg: #e4ece9;
-  --muted: #8fa19b;
-  --accent: #6fcfb0;
-  --model: #9db4ea;
-  --tool: #e2b071;
-  --bad: #ef8a7e;
-  --good: #7fd6a2;
-  --hover: rgba(255, 255, 255, 0.04);
-  --mono: ui-monospace, "SF Mono", Menlo, monospace;
-  --body: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", sans-serif;
-  color-scheme: dark;
+  --bg: #f6f7f7;
+  --panel: #ffffff;
+  --subtle: #f1f3f2;
+  --line: #e4e7e6;
+  --line-strong: #d2d7d5;
+  --fg: #0e1312;
+  --fg-2: #3a4240;
+  --muted: #69726f;
+  --faint: #a0a8a5;
+  --accent: #0b8794;
+  --accent-soft: rgba(11, 135, 148, 0.12);
+  --good: #109e74;
+  --bad: #e5533d;
+  --error: #8a6ad8;
+  --model: #4a63c4;
+  --tool: #a8670d;
+  --warn: #a8670d;
+  --hover: rgba(14, 19, 18, 0.035);
+  --shadow: 0 1px 2px rgba(14, 19, 18, 0.04), 0 1px 1px rgba(14, 19, 18, 0.02);
+  --mono: var(--font-geist-mono), ui-monospace, "SF Mono", Menlo, monospace;
+  --body: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB",
+    sans-serif;
+  color-scheme: light;
 }
 
-@media (prefers-color-scheme: light) {
-  :root {
-    --bg: #f5f7f6;
-    --panel: #ffffff;
-    --line: #d6dfdc;
-    --fg: #16201e;
-    --muted: #5d6e69;
-    --accent: #13805f;
-    --model: #3657a8;
-    --tool: #9a5a08;
-    --bad: #c0392b;
-    --good: #1d7f48;
-    --hover: rgba(0, 0, 0, 0.035);
-    color-scheme: light;
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0a0c0c;
+    --panel: #111414;
+    --subtle: #161a19;
+    --line: #222827;
+    --line-strong: #303735;
+    --fg: #e8ecea;
+    --fg-2: #c2c9c6;
+    --muted: #8a9490;
+    --faint: #586260;
+    --accent: #3cc3cf;
+    --accent-soft: rgba(60, 195, 207, 0.13);
+    --good: #1fa283;
+    --bad: #e5583f;
+    --error: #9178e0;
+    --model: #9db4ea;
+    --tool: #e2b071;
+    --warn: #e2b071;
+    --hover: rgba(255, 255, 255, 0.035);
+    --shadow: none;
+    color-scheme: dark;
   }
+}
+
+:root[data-theme="dark"] {
+  --bg: #0a0c0c;
+  --panel: #111414;
+  --subtle: #161a19;
+  --line: #222827;
+  --line-strong: #303735;
+  --fg: #e8ecea;
+  --fg-2: #c2c9c6;
+  --muted: #8a9490;
+  --faint: #586260;
+  --accent: #3cc3cf;
+  --accent-soft: rgba(60, 195, 207, 0.13);
+  --good: #1fa283;
+  --bad: #e5583f;
+  --error: #9178e0;
+  --model: #9db4ea;
+  --tool: #e2b071;
+  --warn: #e2b071;
+  --hover: rgba(255, 255, 255, 0.035);
+  --shadow: none;
+  color-scheme: dark;
 }
 
 @theme inline {
   --color-bg: var(--bg);
   --color-panel: var(--panel);
+  --color-subtle: var(--subtle);
   --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
   --color-fg: var(--fg);
+  --color-fg-2: var(--fg-2);
   --color-muted: var(--muted);
+  --color-faint: var(--faint);
   --color-accent: var(--accent);
+  --color-accent-soft: var(--accent-soft);
   --color-model: var(--model);
   --color-tool: var(--tool);
+  --color-warn: var(--warn);
   --color-bad: var(--bad);
   --color-good: var(--good);
+  --color-error: var(--error);
   --color-hover: var(--hover);
   --font-sans: var(--body);
   --font-mono: var(--mono);
@@ -60,48 +111,97 @@
   }
 
   body {
-    font: 14px/1.55 var(--body);
+    font: 13.5px/1.5 var(--body);
+    font-feature-settings: "ss01", "cv11";
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
 
   a {
     color: inherit;
   }
+
+  ::selection {
+    background: var(--accent-soft);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
 }
 
 @layer components {
   .pane {
-    @apply min-w-0 rounded-[10px] border border-line bg-panel;
+    @apply min-w-0 rounded-xl border border-line bg-panel shadow-[var(--shadow)];
   }
   .pane-title {
-    @apply flex flex-wrap items-center justify-between gap-2 border-b border-line px-3.5 py-2.5 text-xs font-medium tracking-[0.08em] text-muted uppercase;
+    @apply flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-line px-4 py-3 text-[13px] font-medium text-fg;
+  }
+  .pane-note {
+    @apply text-xs font-normal text-muted;
+  }
+  .eyebrow {
+    @apply text-[11px] font-medium tracking-[0.06em] text-muted uppercase;
   }
   .tbl {
-    @apply w-full border-collapse font-mono text-[12.5px] leading-normal;
+    @apply w-full border-collapse text-[13px] leading-normal;
   }
   .tbl th,
   .tbl td {
-    @apply border-t border-line px-3 py-1.5 text-left align-middle whitespace-nowrap;
+    @apply border-t border-line px-4 py-2 text-left align-middle whitespace-nowrap;
   }
-  .tbl th {
-    @apply font-medium text-muted;
+  .tbl thead th {
+    @apply border-t-0 bg-subtle/60 py-1.5 text-xs font-medium text-muted;
   }
   .tbl td.num,
   .tbl th.num {
-    @apply text-right tabular-nums;
+    @apply text-right font-mono text-[12.5px] tabular-nums;
   }
   .tbl tbody tr:hover {
     @apply bg-hover;
   }
   .link {
-    @apply text-accent underline-offset-2 hover:underline;
+    @apply text-fg underline decoration-line-strong underline-offset-[3px] transition-colors hover:decoration-accent;
   }
   .badge {
-    @apply inline-flex items-center rounded-full border border-line px-2.5 py-px text-xs whitespace-nowrap;
+    @apply inline-flex items-center gap-1.5 rounded-full border border-line bg-panel px-2 py-px text-xs whitespace-nowrap text-fg-2;
+  }
+  .chip {
+    @apply inline-flex items-center gap-1 rounded-md bg-subtle px-1.5 py-px font-mono text-[11.5px] whitespace-nowrap text-fg-2;
   }
   .btn {
-    @apply inline-flex cursor-pointer items-center gap-1 rounded-md border border-line bg-bg px-2.5 py-1 text-[13px] text-fg hover:border-muted disabled:cursor-default disabled:opacity-40;
+    @apply inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-panel px-2.5 py-1 text-[13px] text-fg transition-colors hover:border-line-strong hover:bg-subtle disabled:cursor-default disabled:opacity-40;
+  }
+  .kbd {
+    @apply inline-flex min-w-[1.4em] items-center justify-center rounded border border-line border-b-line-strong bg-panel px-1 font-mono text-[10.5px] leading-[1.5] text-muted;
   }
   .meta {
-    @apply font-mono text-[12.5px] text-muted [overflow-wrap:anywhere];
+    @apply font-mono text-xs text-muted [overflow-wrap:anywhere];
+  }
+  .skeleton {
+    @apply animate-pulse rounded-md bg-subtle;
+  }
+}
+
+@keyframes live-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.live-dot {
+  animation: live-pulse 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live-dot,
+  .animate-pulse {
+    animation: none;
   }
 }
