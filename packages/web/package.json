@@ -6,7 +6,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "predev": "test -f public/model/scene.json || npm run gen:model",
+    "predev": "test -f public/model/kitting/scene.json || npm run gen:model",
     "dev": "next dev",
     "build": "next build",
     "start": "next start",

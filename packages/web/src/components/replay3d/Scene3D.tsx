@@ -276,13 +276,13 @@ export default function Scene3D(props: Props) {
   }, []);
   useEffect(() => {
     let live = true;
-    loadModel()
+    loadModel(props.track.scene)
       .then((b) => live && setBodies(b))
       .catch((e: Error) => live && onError?.(e.message));
     return () => {
       live = false;
     };
-  }, [onError]);
+  }, [onError, props.track.scene]);
 
   return (
     <div className="relative size-full">

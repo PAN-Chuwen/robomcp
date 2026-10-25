@@ -75,17 +75,20 @@ export function buildBodies(model: SceneModel, buffer: ArrayBuffer): BuiltBody[]
   });
 }
 
-let cache: Promise<BuiltBody[]> | null = null;
+const cache = new Map<string, Promise<BuiltBody[]>>();
 
-/** Fetch scene.json + meshes.bin (static files under /model) and build the geometry, once per page load. */
-export function loadModel(base = "/model"): Promise<BuiltBody[]> {
-  cache ??= (async () => {
-    const [json, bin] = await Promise.all([fetch(`${base}/scene.json`), fetch(`${base}/meshes.bin`)]);
-    if (!json.ok || !bin.ok) throw new Error("model files missing: run `npm run gen:model`");
-    return buildBodies((await json.json()) as SceneModel, await bin.arrayBuffer());
-  })();
-  cache.catch(() => {
-    cache = null;
-  });
-  return cache;
+/** Fetch a scene's scene.json + meshes.bin (static files under /model/<scene>) and build it, once per page load. */
+export function loadModel(scene = "tabletop"): Promise<BuiltBody[]> {
+  let built = cache.get(scene);
+  if (!built) {
+    const base = `/model/${scene}`;
+    built = (async () => {
+      const [json, bin] = await Promise.all([fetch(`${base}/scene.json`), fetch(`${base}/meshes.bin`)]);
+      if (!json.ok || !bin.ok) throw new Error(`model files for ${scene} missing: run \`npm run gen:model\``);
+      return buildBodies((await json.json()) as SceneModel, await bin.arrayBuffer());
+    })();
+    built.catch(() => cache.delete(scene));
+    cache.set(scene, built);
+  }
+  return built;
 }
