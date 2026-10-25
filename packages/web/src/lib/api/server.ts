@@ -5,7 +5,7 @@ import { cookies } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import createClient from "openapi-fetch";
 import { cache } from "react";
-import { SESSION_COOKIE } from "@/lib/auth-helpers";
+import { devApiKey, SESSION_COOKIE } from "@/lib/auth-helpers";
 import type { components, paths } from "./schema";
 
 export type Schemas = components["schemas"];
@@ -18,7 +18,7 @@ export function apiClient(key: string) {
 export type ApiClient = ReturnType<typeof apiClient>;
 
 export async function getApiKey(): Promise<string | null> {
-  return (await cookies()).get(SESSION_COOKIE)?.value ?? null;
+  return (await cookies()).get(SESSION_COOKIE)?.value ?? devApiKey();
 }
 
 /** A client for the signed-in key; sends the visitor to sign-in when there is none. */

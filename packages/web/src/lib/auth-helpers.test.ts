@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isSameOrigin, safeNext } from "./auth-helpers";
+import { devApiKey, isSameOrigin, safeNext } from "./auth-helpers";
 
 describe("safeNext", () => {
   it("keeps same-site paths", () => {
@@ -24,5 +24,17 @@ describe("isSameOrigin", () => {
     expect(isSameOrigin("https://evil.example", "localhost:3000")).toBe(false);
     expect(isSameOrigin("null", "localhost:3000")).toBe(false);
     expect(isSameOrigin("http://localhost:3000", null)).toBe(false);
+  });
+});
+
+describe("devApiKey", () => {
+  it("uses the dev key outside production", () => {
+    expect(devApiKey({ NODE_ENV: "development", ROBOMCP_DEV_API_KEY: " rmcp_x " })).toBe("rmcp_x");
+  });
+
+  it("is ignored in production and when unset", () => {
+    expect(devApiKey({ NODE_ENV: "production", ROBOMCP_DEV_API_KEY: "rmcp_x" })).toBeNull();
+    expect(devApiKey({ NODE_ENV: "development", ROBOMCP_DEV_API_KEY: "" })).toBeNull();
+    expect(devApiKey({ NODE_ENV: "development" })).toBeNull();
   });
 });

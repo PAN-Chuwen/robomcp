@@ -4,6 +4,15 @@
 export const SESSION_COOKIE = "robomcp_key";
 export const SESSION_MAX_AGE_S = 60 * 60 * 24 * 30;
 
+/**
+ * Local development only: `ROBOMCP_DEV_API_KEY` stands in for a signed-in session, so `make web` opens straight
+ * onto the projects page. Ignored in production builds, where a key always comes from the sign-in cookie.
+ */
+export function devApiKey(env: Record<string, string | undefined> = process.env): string | null {
+  if (env.NODE_ENV === "production") return null;
+  return env.ROBOMCP_DEV_API_KEY?.trim() || null;
+}
+
 /** A post-sign-in destination: only same-site absolute paths, never `//host` or a full URL. */
 export function safeNext(next: string | null | undefined): string {
   if (!next || !next.startsWith("/") || next.startsWith("//") || next.startsWith("/\\")) return "/";
