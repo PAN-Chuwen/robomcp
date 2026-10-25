@@ -500,6 +500,15 @@ sim worker 每个 episode 一个进程，环境通过 MCP 对外，外部 agent 
   - 截图里有个坑：Playwright 的整页截图会把视口拉到整页高度，画布跟着变尺寸、触发重新取景，截到的是动画中途；只截视口时取景正常。
   - web vitest 128 → 158 个；lint、类型检查通过。
 
+### 30. `make demo WORKERS=0` 还是启动了两个 worker
+
+- **我的问题**："can we actually making a working version for tmr?"
+- **一开始的方案**：`scripts/demo.sh` 用 `for i in $(seq 1 "$workers")` 启动 worker。
+- **遇到的问题**：以 0 个 worker 启动时，`make demo-status` 却显示有 2 个 worker。原因是 macOS 的 BSD `seq 1 0` 会倒着数，输出 1 和 0，而 GNU 的 `seq` 在这种情况下什么都不输出。在 Linux 上这个 bug 根本看不出来。
+- **考虑过的方案**：给 0 加一个特判：能用，但下次再写循环还会踩同样的坑。改成计数循环 `for ((i = 1; i <= workers; i++))`：在两种系统上行为一致。最后选了后者。
+- **最后的方案**：`893c770`，`scripts/demo.sh` 的 start 分支。
+- **数据**：`make demo WORKERS=0` 之后 worker 进程数是 0；完整走过一遍"停止 → 启动"，从启动到 ready 用了 4.7 秒，演示脚本里的 8 个链接全部返回 200。
+
 ## 面试可能问到的
 
 - **为什么不让 LLM 直接控制关节？** 见第 1 条。分层（System 2 规划 + System 1 执行）也是业界主流（Gemini Robotics-ER + VLA、π0.5、GR00T N1）。
