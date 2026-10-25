@@ -86,7 +86,8 @@ packages/
     ├── public/model/               # gitignored: scene.json + meshes.bin for the 3D replay (npm run gen:model, run by predev)
     └── src/
         ├── proxy.ts                # no session cookie → /sign-in?next=…
-        ├── app/                    # / (projects), projects/[projectId], experiments/[experimentId], compare,
+        ├── app/                    # / (projects), projects/[projectId] (grouped by suite), projects/[projectId]/suites/
+        │                           #   [suiteName] (+ /race), experiments/[experimentId], compare,
         │                           #   episodes/[episodeId] (replay), sign-in; auth/sign-in + auth/sign-out route handlers;
         │                           #   loading / not-found / error; icon.svg
         │   └── @sidebar/           # parallel-route slot mirroring the pages: resolves the current project server-side
@@ -95,8 +96,12 @@ packages/
         │   ├── ForestPlot.tsx      # rate + Wilson 95% on one shared axis (HTML, percent-positioned)
         │   ├── OutcomeGrid.tsx, PassKCurve.tsx, StatusBar.tsx, ExperimentTable.tsx (forest of experiments, tick two)
         │   ├── Replay.tsx          # playback clock, scrubber, belief panel, agent timeline; 3D hero or top-down
+        │   ├── Race.tsx            # up to 4 lanes of one (task, seed) on a shared clock; outcome when a lane ends
+        │   ├── CostChart.tsx       # reliability vs mean tokens per harness, Wilson whiskers, Pareto front
+        │   ├── browser.ts          # useDark, hasWebGL
         │   ├── SceneView.tsx       # top-down SVG: truth, trails, belief ghosts
-        │   └── replay3d/           # Scene3D.tsx (react-three-fiber, loaded with ssr: false), buildModel.ts (merged geometry)
+        │   └── replay3d/           # Scene3D.tsx (react-three-fiber, loaded with ssr: false; `lite`: render on demand,
+        │                           #   capped dpr, for multi-canvas pages), buildModel.ts (merged geometry, cached per scene)
         └── lib/
             ├── api/                # schema.d.ts (generated), server.ts (openapi-fetch client, key from cookie, unwrap),
             │                       #   queries.ts (per-request cached reads)
@@ -108,6 +113,8 @@ packages/
             ├── timeline.ts         # scrubber spans sized by call duration, clock ↔ fraction
             ├── model.ts            # scene.json / meshes.bin parsing for the 3D replay
             ├── chart.ts, outcomes.ts, mosaic.ts, metrics.ts  # chart scales, outcome grid, 2×2 mosaic, metric summaries
+            ├── suites.ts           # group by suite, harness rows, task matrix, reliability-vs-cost + Pareto front
+            ├── race.ts             # race lanes, shared clock, lane selection, contested (task, seed)
             ├── interval.ts, scene-geometry.ts, compare.ts, format.ts, labels.ts, auth-helpers.ts
             └── *.test.ts, fixtures/  # vitest; fixtures: a bare-mode delayed slip (no poses), a plan-mode run with poses
 ```
@@ -163,7 +170,9 @@ API key: `DEEPSEEK_API_KEY` or `GEMINI_API_KEY` in `.env` (gitignored); on macOS
   `POST /v1/projects/{id}/agent-versions` (201 / 200), `POST /v1/experiments` (expands tasks × seeds × repeats),
   `GET /v1/experiments/{id}` (status + successes / scored + Wilson 95%, per task),
   `GET /v1/experiments/{id}/episodes?status=&limit=&offset=`.
-- Web pages: `/` projects · `/projects/{id}` experiments (tick two → comparison) · `/experiments/{id}?status=&offset=`
+- Web pages: `/` projects · `/projects/{id}` experiments grouped by suite (tick two → comparison) ·
+  `/projects/{id}/suites/{name}?runs=latest` harnesses on one suite (reliability vs cost, task × harness) ·
+  `/projects/{id}/suites/{name}/race?task=&seed=&repeat=&e=…` up to 4 replays on one clock · `/experiments/{id}?status=&offset=`
   tallies, pass^k, episodes · `/compare?baseline=&candidate=` · `/episodes/{id}#step-N` replay · `/sign-in`;
   `POST /auth/sign-in` (validates the key with `GET /v1/me`, sets the cookie), `POST /auth/sign-out`.
   Env: `ROBOMCP_API_URL` (server side only); `ROBOMCP_DEV_API_KEY` in `packages/web/.env.local` skips sign-in
