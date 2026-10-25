@@ -16,7 +16,7 @@ from mcp.server.mcpserver import Image, MCPServer
 from PIL import Image as PILImage
 
 from robomcp import safety
-from robomcp.sim import MODEL_DIR, SkillError, TabletopSim
+from robomcp.sim import MODEL_DIR, POSE_EVERY, SkillError, TabletopSim
 
 OUT_DIR = Path(__file__).resolve().parents[2] / "out"
 
@@ -62,9 +62,11 @@ class EpisodeLog:
     def __init__(self, path: Path) -> None:
         self.path, self.steps = path, 0
         path.parent.mkdir(parents=True, exist_ok=True)
+        sim.track_poses()
         self._write({"kind": "episode", "slip": sim.slip, "slip_mode": sim.slip_mode,
                      "perception": sim.perception.name, "mujoco": mujoco.__version__,
-                     "fingerprint": environment_fingerprint()}, mode="w")
+                     "fingerprint": environment_fingerprint(), "pose_bodies": sim.pose_bodies,
+                     "pose_hz": round(1 / (POSE_EVERY * sim.model.opt.timestep))}, mode="w")
 
     def _write(self, record: dict, mode: str = "a") -> None:
         with self.path.open(mode) as f:  # one line per call, flushed, so a crashed episode keeps its steps
@@ -73,8 +75,9 @@ class EpisodeLog:
     def step(self, tool: str, args: dict, observation: object) -> None:
         if not isinstance(observation, (dict, list, str, int, float, bool, type(None))):
             observation = f"<{type(observation).__name__}>"  # images are not logged
+        # poses: the motion this call produced, for the 3D replay ([t, 7 numbers per pose_bodies entry] per frame)
         self._write({"kind": "step", "step": self.steps, "tool": tool, "args": args, "observation": observation,
-                     "truth": sim.truth()})
+                     "truth": sim.truth(), "poses": sim.take_pose_frames()})
         self.steps += 1
 
 

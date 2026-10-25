@@ -32,6 +32,7 @@ TRAY_NAME = "tray"
 TABLE_RELEASE_Z = 0.015
 TRAY_RELEASE_Z = 0.019
 TRAY_SLOTS = [(0.018, 0.018), (-0.018, -0.018), (0.018, -0.018), (-0.018, 0.018)]
+POSE_EVERY = 8  # physics steps between pose frames: 25 Hz at the 5 ms timestep
 
 
 @dataclass
@@ -74,6 +75,9 @@ class TabletopSim:
         self.slip_mode = os.environ.get("ROBOMCP_SLIP_MODE", "immediate")
         self._pending_bounce: str | None = None
         self.perception: Perception = OraclePerception()
+        # Pose track for 3D replay: world pose of every body, sampled while the sim steps. None = not tracking.
+        self.pose_bodies = [self.model.body(i).name for i in range(1, self.model.nbody)]
+        self._pose_frames: list[list[float]] | None = None
         self._rng = random.Random(0)
         self._renderer = mujoco.Renderer(self.model, height=render_size[1], width=render_size[0])
         self._cam = mujoco.MjvCamera()
@@ -96,6 +100,8 @@ class TabletopSim:
             self.data.qpos[adr : adr + 7] = [x, y, 0.012, 1, 0, 0, 0]
         mujoco.mj_forward(self.model, self.data)
         self.frames.clear()
+        if self._pose_frames is not None:
+            self._pose_frames.clear()
         self._settle(100)
 
     def _state(self, name: str, p: np.ndarray) -> ObjectState:
@@ -198,6 +204,8 @@ class TabletopSim:
     def _on_step(self, i: int) -> None:
         if self.record and i % 8 == 0:
             self.frames.append(self.render())
+        if self._pose_frames is not None and i % POSE_EVERY == 0:
+            self._snap_pose()
         if self._live_dir:
             self._pace()
             if time.monotonic() - self._last_live > 0.04:
@@ -318,6 +326,25 @@ class TabletopSim:
         if clearance[best] < 0.03:
             raise SkillError("tray is full")
         self.place(*slots[best], release_z=TRAY_RELEASE_Z)
+
+    # ------------------------------------------------------------ pose track
+
+    def track_poses(self) -> None:
+        """Start sampling body poses (for the 3D replay); `take_pose_frames` drains them."""
+        self._pose_frames = []
+
+    def _snap_pose(self) -> None:
+        assert self._pose_frames is not None
+        pose = np.hstack([self.data.xpos[1:], self.data.xquat[1:]])  # per body: x y z qw qx qy qz
+        self._pose_frames.append([round(float(self.data.time), 3), *np.round(pose, 4).ravel().tolist()])
+
+    def take_pose_frames(self) -> list[list[float]]:
+        """Frames since the last call, ending with the current pose: [t, then 7 numbers per `pose_bodies` entry]."""
+        if self._pose_frames is None:
+            return []
+        self._snap_pose()
+        frames, self._pose_frames = self._pose_frames, []
+        return frames
 
     # ---------------------------------------------------------------- render
 

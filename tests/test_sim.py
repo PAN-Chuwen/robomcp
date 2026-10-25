@@ -47,3 +47,21 @@ def test_place_with_empty_gripper_fails_before_moving(sim):
     with pytest.raises(SkillError, match="pick one first"):
         sim.place_in_tray()
     assert (sim.tip_position() == before).all()
+
+
+def test_pose_track_follows_the_motion_and_ends_at_the_current_pose():
+    sim = TabletopSim()
+    assert sim.take_pose_frames() == []  # not tracking until asked
+    sim.track_poses()
+    sim.reset(LAYOUT)
+    sim.take_pose_frames()
+    sim.pick("red_cube")
+    frames = sim.take_pose_frames()
+    width = 1 + 7 * len(sim.pose_bodies)
+    assert len(frames) > 25 and all(len(f) == width for f in frames)
+    assert [f[0] for f in frames] == sorted(f[0] for f in frames)
+    red = sim.pose_bodies.index("red_cube")
+    z = [f[1 + 7 * red + 2] for f in frames]
+    assert z[0] < 0.015 < 0.05 < z[-1]  # the cube was lifted during the pick
+    assert z[-1] == pytest.approx(float(sim.data.xpos[sim.model.body("red_cube").id][2]), abs=1e-4)
+    assert len(sim.take_pose_frames()) == 1  # drained: only the closing snapshot is left
