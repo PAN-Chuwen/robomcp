@@ -91,8 +91,19 @@ export function poseTrackFromLog(logText: string, stepNumbers: number[], maxHz =
 
 // --- sampling --------------------------------------------------------------------------------------------------
 
+/**
+ * Frames after which the pose must not blend into the next one: the last frame of each step. The gap on the
+ * playback clock between two steps then holds the old pose and the next step starts with a cut, so a change that
+ * happened between calls (a delayed slip) shows as the jump it was, not as an invented slide.
+ */
+export function stepEndMask(track: PoseTrack): Uint8Array {
+  const mask = new Uint8Array(track.times.length);
+  for (const e of track.stepEnd) if (e >= 0) mask[e] = 1;
+  return mask;
+}
+
 /** The frame interval containing playback time `t`: frame `i` and the blend `alpha` towards frame i + 1. */
-export function frameAt(clock: readonly number[], t: number): { i: number; alpha: number } {
+export function frameAt(clock: readonly number[], t: number, hold?: Uint8Array): { i: number; alpha: number } {
   const n = clock.length;
   if (n === 0) return { i: -1, alpha: 0 };
   if (t <= clock[0]) return { i: 0, alpha: 0 };
@@ -104,6 +115,7 @@ export function frameAt(clock: readonly number[], t: number): { i: number; alpha
     else hi = mid;
   }
   const span = clock[hi] - clock[lo];
+  if (hold?.[lo]) return { i: lo, alpha: 0 };
   return { i: lo, alpha: span > 0 ? (t - clock[lo]) / span : 0 };
 }
 

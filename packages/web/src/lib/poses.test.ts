@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { joinRun } from "./run";
-import { conjugate, frameAt, POSE_STRIDE, poseTrackFromLog, rotate, samplePose, STEP_GAP_S, stepAt, tcpOffset } from "./poses";
+import { conjugate, frameAt, stepEndMask, POSE_STRIDE, poseTrackFromLog, rotate, samplePose, STEP_GAP_S, stepAt, tcpOffset } from "./poses";
 
 const fixture = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
 // plan, seed 2, with poses at 25 Hz: reset (14 frames), get_scene ×2 (1 each), pick (120), place (118), get_scene ×2.
@@ -70,6 +70,15 @@ describe("frameAt / stepAt", () => {
     expect(frameAt(clock, 2)).toEqual({ i: 2, alpha: 0.5 });
     expect(frameAt(clock, 9)).toEqual({ i: 3, alpha: 0 });
     expect(frameAt([], 1).i).toBe(-1);
+  });
+
+  it("holds the last pose of a step through the gap instead of blending into the next step", () => {
+    const track = { bodies: [], times: [0, 1, 1], clock: [0, 1, 2], data: [], stepStart: [0, 2], stepEnd: [1, 2] };
+    const hold = stepEndMask(track);
+    expect([...hold]).toEqual([0, 1, 1]);
+    expect(frameAt(track.clock, 0.5, hold)).toEqual({ i: 0, alpha: 0.5 });
+    expect(frameAt(track.clock, 1.5, hold)).toEqual({ i: 1, alpha: 0 });
+    expect(frameAt(track.clock, 2, hold)).toEqual({ i: 2, alpha: 0 });
   });
 
   it("maps playback time to the step being shown", () => {
