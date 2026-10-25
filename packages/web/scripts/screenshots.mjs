@@ -44,6 +44,7 @@ try {
   const wanted = process.env.PROJECT ? projectLinks.filter({ hasText: process.env.PROJECT }) : projectLinks;
   await wanted.first().click();
   await page.waitForURL(/\/projects\//);
+  await page.waitForLoadState("networkidle");
   urls.project = page.url();
   const boxes = page.locator('input[type="checkbox"][aria-label^="Compare"]');
   if ((await boxes.count()) >= 2) {
