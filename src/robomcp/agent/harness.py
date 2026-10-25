@@ -47,6 +47,45 @@ VERIFIER_PROMPT = """你是校验者。对比执行前和执行后的场景，�
 只看场景数据，不要相信执行者自己的说法。只输出 JSON：{"passed": true/false, "reason": "一句话"}"""
 
 
+# Harness design space (docs/roadmap.md, D3). A configuration picks one option per axis; bare / verify / plan are
+# presets. planning: plan before executing. verification: an LLM verifier compares the scenes before and after.
+# reobserve: before the executor's "done" is accepted, the harness reads the scene again and hands it back (a
+# closed loop without a verifier call). recovery: "guided" appends what a failure code usually calls for.
+AXES: dict[str, tuple] = {"planning": ("none", "upfront"), "verification": ("none", "end"),
+                          "reobserve": (False, True), "recovery": ("free", "guided")}
+PRESETS = {
+    "bare": {"planning": "none", "verification": "none", "reobserve": False, "recovery": "free"},
+    "verify": {"planning": "none", "verification": "end", "reobserve": False, "recovery": "free"},
+    "plan": {"planning": "upfront", "verification": "end", "reobserve": False, "recovery": "free"},
+}
+MAX_REOBSERVE = 2
+RECOVERY_HINTS = {
+    "grasp_missed": "夹爪合上时没夹到东西。先 get_scene 确认物体现在的位置再重试；同一个物体连续两次失败就 report_infeasible。",
+    "blocked": "机械臂被挡住了（碰到别的物体或箱壁）。先 get_scene 看看是什么挡住了；可以先处理别的物品，仍然不行就 report_infeasible。",
+    "unreachable": "目标超出机械臂的可达范围，重试没有用：report_infeasible 并说明是哪个物体。",
+    "not_detected": "相机没看到这个物体：先 get_scene（会把机械臂移出视野）再确认；仍然没有就 report_infeasible。",
+    "unknown_object": "场景里没有这个物体，不要猜别的名字：report_infeasible 并说明。",
+    "already_in_tray": "这个物体已经在箱子里了，跳过它。",
+    "tray_full": "箱子满了：report_infeasible。",
+    "gate_blocked": "安全闸拦下了这个坐标：换一个在工作空间内的目标。",
+}
+
+
+def harness_config(config: dict | None = None) -> dict:
+    """A full axis configuration: the preset named by `mode` (default plan), overridden per axis."""
+    config = dict(config or {})
+    mode = config.pop("mode", "plan")
+    if mode not in PRESETS:
+        raise ValueError(f"mode must be one of {sorted(PRESETS)}")
+    out = dict(PRESETS[mode])
+    for axis, value in config.items():
+        if axis in AXES:
+            if value not in AXES[axis]:
+                raise ValueError(f"{axis} must be one of {AXES[axis]}")
+            out[axis] = value
+    return out
+
+
 LIVE_DIR = PROJECT_ROOT / "out" / "live"
 
 
@@ -101,9 +140,10 @@ class Harness:
     def __init__(self, mode: str = "plan", max_turns: int = 20, max_verify: int = 2, verbose: bool = True,
                  on_event=None, live: bool = False, slip: float = 0.0, slip_mode: str = "immediate",
                  llm: LLM | None = None, trace_dir: Path = TRACE_DIR, perception: dict | None = None,
-                 scene: str = "tabletop"):
-        assert mode in ("bare", "verify", "plan"), mode
-        self.mode, self.max_turns, self.max_verify, self.verbose = mode, max_turns, max_verify, verbose
+                 scene: str = "tabletop", config: dict | None = None):
+        self.config = harness_config({"mode": mode, **(config or {})})
+        self.mode = mode if self.config == PRESETS.get(mode) else "custom"
+        self.max_turns, self.max_verify, self.verbose = max_turns, max_verify, verbose
         self.on_event, self.live = on_event, live  # on_event(dict) feeds the web console
         self.slip = slip  # probability of a silent placement failure injected by the simulator
         self.slip_mode = slip_mode  # "immediate" (visible in the tool result) or "delayed" (tool result is stale)
@@ -171,18 +211,38 @@ class Harness:
         return out
 
     async def _executor(self, robot: Client, tools: list[dict], messages: list[dict], res: RunResult) -> str:
+        reobserved, acted = 0, False
         for _ in range(self.max_turns):
             msg = self.llm.chat(messages, tools)
             messages.append(msg.model_dump(exclude_none=True))
             if not msg.tool_calls:
                 self._log(res, "say", text=msg.content)
+                if self.config["reobserve"] and acted and reobserved < MAX_REOBSERVE:
+                    # Look again before accepting "done": the last tool result may already be stale.
+                    scene = await self._call(robot, res, "get_scene", {})
+                    reobserved, acted = reobserved + 1, False
+                    self._log(res, "reobserve", round=reobserved)
+                    messages.append({"role": "user", "content": f"完成前复查，最新场景：{scene}\n"
+                                     "如果任务确实已经完成，简短确认；否则继续操作。"})
+                    continue
                 return msg.content or ""
             for call in msg.tool_calls:
                 args = json.loads(call.function.arguments or "{}")
                 out = await self._call(robot, res, call.function.name, args, by="executor")
                 res.tool_calls += 1
-                messages.append({"role": "tool", "tool_call_id": call.id, "content": out})
+                acted = acted or call.function.name not in ("get_scene", "report_infeasible")
+                messages.append({"role": "tool", "tool_call_id": call.id, "content": self._with_hint(out)})
         return "（达到最大轮数，停止）"
+
+    def _with_hint(self, out: str) -> str:
+        """Guided recovery: append what the failure code usually calls for."""
+        if self.config["recovery"] != "guided":
+            return out
+        try:
+            code = json.loads(out).get("error")
+        except (json.JSONDecodeError, AttributeError):
+            return out
+        return f"{out}\n提示：{RECOVERY_HINTS[code]}" if code in RECOVERY_HINTS else out
 
     async def run(self, goal: str, seed: int | None = None, record: str | None = None) -> RunResult:
         res = RunResult(goal=goal, mode=self.mode)
@@ -192,7 +252,7 @@ class Harness:
         self.trace_dir.mkdir(parents=True, exist_ok=True)
         res.trace_path = str(self.trace_dir / f"{run_id}.jsonl")
         res.episode_log = str(self.trace_dir / f"{run_id}.env.jsonl")
-        self._log(res, "start", goal=goal, mode=self.mode, seed=seed, slip=self.slip,
+        self._log(res, "start", goal=goal, mode=self.mode, config=self.config, seed=seed, slip=self.slip,
                   slip_mode=self.slip_mode, perception=self.perception, scene=self.scene, trace_version=TRACE_VERSION, episode_log=Path(res.episode_log).name,
                   mujoco=mujoco.__version__, model=self.llm.model)
         async with Client(_server_params(Path(res.episode_log), self.live, self.slip, self.slip_mode,
@@ -217,7 +277,7 @@ class Harness:
 
     async def _solve(self, robot: Client, tools: list[dict], goal: str, scene: str, res: RunResult) -> None:
         user = f"任务：{goal}"
-        if self.mode == "plan":
+        if self.config["planning"] == "upfront":
             plan = self._plan(goal, scene)
             res.planner = plan
             self._log(res, "plan", plan=plan)
@@ -231,7 +291,7 @@ class Harness:
         messages = [{"role": "system", "content": EXECUTOR_PROMPT}, {"role": "user", "content": user}]
         res.final_text = await self._executor(robot, tools, messages, res)
 
-        if self.mode in ("verify", "plan"):
+        if self.config["verification"] == "end":
             for _ in range(self.max_verify):
                 after = await self._call(robot, res, "get_scene", {})
                 verdict = self._verify(goal, scene, after, res.final_text)
