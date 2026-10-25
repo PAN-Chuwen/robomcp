@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { StatusDot } from "@/components/StatusBadge";
 import { formatMetric } from "@/lib/format";
+import { taskTitle } from "@/lib/labels";
 import { failuresBySeed, type EpisodeLike, type OutcomeGrid as Grid } from "@/lib/outcomes";
 
 export interface GridEpisode extends EpisodeLike {
@@ -132,7 +133,8 @@ export function OutcomeGrid({ grid }: { grid: Grid<GridEpisode> }) {
           <>
             <span className="flex items-center gap-1.5 text-fg">
               <StatusDot status={hover.status} />
-              <span className="font-mono">{hover.task_key}</span>
+              <span>{taskTitle(hover.task_key)}</span>
+              <span className="font-mono text-faint">{hover.task_key}</span>
             </span>
             <span className="font-mono">seed {hover.seed} · repeat {hover.repeat_index}</span>
             <span>{hover.status}</span>
