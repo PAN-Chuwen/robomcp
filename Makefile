@@ -1,4 +1,4 @@
-.PHONY: dev services migrate api worker web test test-unit down
+.PHONY: dev services migrate api worker web test test-unit down demo demo-stop demo-status
 
 ALEMBIC := uv run --package robomcp-platform alembic -c packages/platform/alembic.ini
 
@@ -24,6 +24,15 @@ test: services                       ## unit + integration tests (throwaway test
 
 test-unit:                           ## unit tests only, no database
 	uv run --package robomcp-platform pytest packages/platform/tests/unit
+
+demo:                                ## whole local stack in one go: docker, migrations, API, web, 2 workers
+	scripts/demo.sh start $(or $(WORKERS),2)
+
+demo-stop:                           ## stop the API, web and workers started by make demo
+	scripts/demo.sh stop
+
+demo-status:                         ## what of the demo stack is up
+	scripts/demo.sh status
 
 down:                                ## stop the services (data volumes are kept)
 	docker compose down
