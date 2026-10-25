@@ -93,11 +93,11 @@ In those two failures:
 | **hierarchical** | 19/20 (76–99%) | **38k** | 10.3 |
 | bare | 18/20 (70–97%) | 75k | 12.7 |
 | closed-loop | 18/20 (70–97%) | 79k | 12.4 |
-| orchestrator | 13/15 + 5 errors (bug, see below) | 59k | 9.0 |
+| orchestrator | 17/20 (64–95%) | 94k | 11.1 (+1.9 thinking calls) |
 
 - **Hierarchical costs less than half of verify's tokens** (38k vs 83k): each subtask runs in a short, fresh context, and code checks the postconditions instead of an LLM.
 - **The rates overlap** at n = 20, so this run does not separate the reliable harnesses.
-- **Orchestrator:** 5 episodes errored because its vision tool read an MCP field by the wrong name (`mimeType`, but SDK v2 uses `mime_type`). That is fixed on `wip/after-demo` and the rerun is in `docs/engineering-notes.md`.
+- **The orchestrator is the most expensive harness here and not the most reliable.** It calls its thinking tools about twice per episode, and the vision check costs the most. The first run errored on 5 episodes because the vision tool read the MCP field `mimeType`, but SDK v2 names it `mime_type`. The row above is the rerun after that fix.
 
 Caveats: one model, small samples, synthetic scenes. Treat these numbers as a direction, not a benchmark.
 
