@@ -33,7 +33,13 @@ MIN_PIXELS = 20  # fewer mask pixels than this is not a detection
 # A mostly hidden object is not reported: a 7% sliver under the hovering gripper put the estimate 13 mm off.
 MIN_VISIBLE_FRACTION = 0.5
 TOP_BAND_M = 0.003  # pixels within this of the highest point form the top face
-COLOUR_MIN_SATURATION = 60  # max - min channel (0-255): below this a pixel is grey (table, tray, arm shadow)
+# HSV saturation (max - min) / max: the beige table is ~0.14, an item's darkest face ~0.9. An absolute
+# max - min threshold cannot do both: 60 dropped the can's shaded side, 40 let table pixels into the soap.
+COLOUR_MIN_SATURATION = 0.35
+COLOUR_MIN_VALUE = 60  # darker pixels have no reliable hue: the table in the arm's shadow read as yellow
+# The colour image is anti-aliased and the segmentation is not, so the arm's outline falls just outside its
+# mask: 134 yellow edge pixels became "soap" until the self-filter was padded.
+SELF_FILTER_PAD_PX = 2
 # Hue survives the lighting; chromaticity does not (red renders as 242/96/96 under the headlight).
 COLOUR_MAX_HUE_DEG = 25.0  # hue distance from an object's reference colour
 
@@ -119,7 +125,12 @@ class CameraPerception:
             return {n: np.isin(seg, np.flatnonzero(sim.model.geom_bodyid == sim.model.body(n).id))
                     for n in sim.objects}
         # Colour: each saturated pixel goes to the object whose reference hue is nearest, if close enough.
-        saturated = (rgb.max(axis=2) - rgb.min(axis=2)) > COLOUR_MIN_SATURATION
+        # The robot's own pixels are removed first (self-filtering: a robot knows its geometry and joint angles,
+        # real pipelines render it from the kinematics): the SO-101 is yellow, hue 48 deg vs 52 for the soap.
+        robot = _dilate(np.isin(seg, np.flatnonzero(np.isin(sim.model.geom_bodyid, list(sim.arm_bodies)))),
+                        SELF_FILTER_PAD_PX)
+        mx = rgb.max(axis=2).clip(min=1)
+        saturated = ((mx - rgb.min(axis=2)) / mx > COLOUR_MIN_SATURATION) & (mx >= COLOUR_MIN_VALUE) & ~robot
         hue = _hue(rgb.astype(float))
         refs = [_hue(255 * sim.model.geom_rgba[_object_geom(sim, n)][None, None, :3]).item() for n in sim.objects]
         dist = np.stack([np.abs((hue - r + 180) % 360 - 180) for r in refs])
@@ -151,6 +162,14 @@ class CameraPerception:
         return {n: det.position for n, det in self.last.items()}
 
 
+def _dilate(mask: np.ndarray, px: int) -> np.ndarray:
+    out = mask.copy()
+    for dv in range(-px, px + 1):
+        for du in range(-px, px + 1):
+            out |= np.roll(np.roll(mask, dv, axis=0), du, axis=1)
+    return out
+
+
 def _hue(rgb: np.ndarray) -> np.ndarray:
     """HSV hue in degrees of an (..., 3) RGB array."""
     r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
@@ -165,12 +184,16 @@ def _object_geom(sim: TabletopSim, name: str) -> int:
 
 
 def _half_height(sim: TabletopSim, name: str) -> float:
-    return float(sim.model.geom_size[_object_geom(sim, name)][2])
+    return sim.half_height(name)
 
 
 def _top_area(sim: TabletopSim, name: str) -> float:
-    sx, sy, _ = sim.model.geom_size[_object_geom(sim, name)]
-    return float(4 * sx * sy)
+    """Area the object shows the top camera when upright: a box's top face, a cylinder's or sphere's disc."""
+    g = _object_geom(sim, name)
+    size = sim.model.geom_size[g]
+    if int(sim.model.geom_type[g]) == mujoco.mjtGeom.mjGEOM_BOX.value:
+        return float(4 * size[0] * size[1])
+    return float(np.pi * size[0] ** 2)
 
 
 def make_perception(mode: str = "oracle", depth_noise_m: float = 0.0,
