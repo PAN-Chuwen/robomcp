@@ -205,3 +205,11 @@
     animation: none;
   }
 }
+
+/* Two columns once there is a sidebar (signed-in pages); the sign-in page has none. */
+@media (min-width: 64rem) {
+  .app-shell:has(> .app-sidebar) {
+    display: grid;
+    grid-template-columns: 248px minmax(0, 1fr);
+  }
+}
