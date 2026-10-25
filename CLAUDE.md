@@ -129,7 +129,8 @@ API key: `DEEPSEEK_API_KEY` or `GEMINI_API_KEY` in `.env` (gitignored); on macOS
 - Web pages: `/` projects · `/projects/{id}` experiments (tick two → comparison) · `/experiments/{id}?status=&offset=`
   tallies, pass^k, episodes · `/compare?baseline=&candidate=` · `/episodes/{id}#step-N` replay · `/sign-in`;
   `POST /auth/sign-in` (validates the key with `GET /v1/me`, sets the cookie), `POST /auth/sign-out`.
-  Env: `ROBOMCP_API_URL` (server side only).
+  Env: `ROBOMCP_API_URL` (server side only); `ROBOMCP_DEV_API_KEY` in `packages/web/.env.local` skips sign-in
+  outside production builds.
 - Platform env: `ROBOMCP_DATABASE_URL`, `ROBOMCP_TEST_DATABASE_URL` (test server), `ROBOMCP_HEARTBEAT_INTERVAL_S`,
   `ROBOMCP_HEARTBEAT_TIMEOUT_S`, `ROBOMCP_MAX_ATTEMPTS`, `ROBOMCP_WORKER_RUNNER` (`module:factory`).
 
