@@ -9,18 +9,16 @@ Active work only; direction and order in `docs/roadmap.md` (details: `scenarios-
 
 ## Roadmap steps 2-3: perception and kitting
 
+- [ ] kitting-hard does not separate the harnesses at n = 20 (verify / plan 20/20, hierarchical 19/20, bare and
+      closed-loop 18/20, orchestrator 17/20): more seeds, a tighter tool budget, or a weaker model
+- [ ] Orchestrator spends the most tokens (94k / episode) for no reliability gain; look at when it calls
+      inspect_image and whether the vision answer changes any decision
+
 - [ ] Wrist camera on the SO-101 camera mount; re-detect before closing the gripper
 - [ ] `vlm-point-depth` perception mode (the model points in the image, depth lifts it); log the points so replay
       does not call the model again
 - [ ] Detection uncertainty in observations (visible fraction is there; no positional uncertainty yet)
 - [ ] Kitting: place_in_tray picks slots by clearance only; it ignores item heights (a 5 cm can next to a cube)
-- [ ] Kitting: the soap sometimes reads as already in the tote under colour perception (1 of 8 seeds); find out why
-- [ ] place(): the held-object offset correction can produce an absurd target (578 mm away) when the grip is odd;
-      bound the offset (a held item is within ~3 cm of the tip) or skip the correction
-- [ ] Kitting is too easy for gemini-flash in bare mode (15/15): harder variants (sensor error, more items than the
-      tote holds, tighter turn budget, more seeds) so the harness axes separate
-- [ ] Verifier trusts the executor's prose: it passed an order whose infeasible part was explained but never
-      reported; give the verifier the report_infeasible status (and failure codes) as facts
 
 ## M1: platform skeleton
 
