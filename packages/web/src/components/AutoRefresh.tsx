@@ -15,8 +15,9 @@ export function AutoRefresh({ active, seconds = 3 }: { active: boolean; seconds?
   }, [active, seconds, router]);
   if (!active) return null;
   return (
-    <span className="badge border-accent text-accent" title={`refreshing every ${seconds}s`}>
-      live
+    <span className="badge" title={`refreshing every ${seconds}s while episodes are queued or running`}>
+      <span aria-hidden className="live-dot inline-block size-1.5 rounded-full bg-accent" />
+      Live
     </span>
   );
 }
