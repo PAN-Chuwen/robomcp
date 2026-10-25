@@ -1,13 +1,14 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { hasWebGL, useDark } from "@/components/browser";
 import type { CameraView, Ghost, PlaybackClock } from "@/components/replay3d/Scene3D";
 import { SceneView } from "@/components/SceneView";
 import { type BeliefStep, beliefTrack, ghostsAt } from "@/lib/belief";
 import { formatVec } from "@/lib/format";
 import { type PoseTrack, tcpOffset } from "@/lib/poses";
+import { describeEvent, type SubtaskSpan, subtaskSpans, type Tone } from "@/lib/events";
 import { moveStep, type Run, type RunStep, type TimelineItem } from "@/lib/run";
 import { objectColour, objectTrails, sceneViewBox } from "@/lib/scene-geometry";
 import { clockToFraction, fractionToClock, type Span, stepAtTime, stepEnds, stepSpans } from "@/lib/timeline";
@@ -562,13 +563,15 @@ function BeliefPanel({ step, belief }: { step: RunStep; belief: BeliefStep }) {
   );
 }
 
-const DOT: Record<string, string> = {
-  plan: "bg-model",
+const DOT: Record<Tone, string> = {
+  model: "bg-model",
+  think: "bg-model",
   tool: "bg-fg-2",
-  harness_call: "bg-line-strong",
+  harness: "bg-line-strong",
   say: "bg-accent",
   pass: "bg-good",
   fail: "bg-bad",
+  muted: "bg-line-strong",
 };
 
 function Timeline({ run, current, onSelect, showHarness }: {
@@ -577,90 +580,90 @@ function Timeline({ run, current, onSelect, showHarness }: {
   onSelect: (i: number) => void;
   showHarness: boolean;
 }) {
+  const spans = useMemo(() => subtaskSpans(run.timeline), [run.timeline]);
   return (
     <ol className="relative flex flex-col py-2">
       <span aria-hidden className="absolute top-4 bottom-4 left-[22px] w-px bg-line" />
       {run.timeline.map((item, i) => {
         if (item.event.kind === "start") return null;
         if (item.event.kind === "harness_call" && !showHarness) return null;
-        return <Event key={i} item={item} run={run} current={current} onSelect={onSelect} />;
+        return <Event key={i} item={item} span={spans[i]} run={run} current={current} onSelect={onSelect} />;
       })}
     </ol>
   );
 }
 
-function Event({ item, run, current, onSelect }: {
+function Event({ item, span, run, current, onSelect }: {
   item: TimelineItem;
+  span: SubtaskSpan | null;
   run: Run;
   current: number;
   onSelect: (i: number) => void;
 }) {
   const e = item.event;
+  const v = describeEvent(e);
   const target = item.stepIndex ?? item.atStep;
   const isCurrent = item.stepIndex !== null && item.stepIndex === current;
   const step = item.stepIndex !== null ? run.steps[item.stepIndex] : null;
-  let kind = "";
-  let dot = "bg-line-strong";
-  let body: ReactNode = null;
-  let dim = false;
+  // red only for calls that failed or were blocked: with a noisy camera nearly every observation is a few mm off
+  const alert = step && (step.diff.blocked || step.diff.ok === false);
+  const header = e.kind === "subtask" && span;
+  const heading = e.kind === "check" && span ? null : v.heading; // inside its subtask the goal is already above
 
-  switch (e.kind) {
-    case "plan":
-      kind = `planner · ${e.plan.feasible === false ? "infeasible" : "feasible"}`;
-      dot = DOT.plan;
-      body = `${e.plan.reason ?? ""}${e.plan.steps?.length ? `\n${e.plan.steps.join(" → ")}` : ""}`;
-      break;
-    case "tool":
-      kind = "executor";
-      dot = DOT.tool;
-      body = `${e.name}(${Object.keys(e.args).length ? json(e.args) : ""})${e.summary ? `\n→ ${e.summary}` : ""}`;
-      break;
-    case "harness_call":
-      kind = "harness";
-      dim = true;
-      body = `${e.name}(${Object.keys(e.args).length ? json(e.args) : ""})`;
-      break;
-    case "say":
-      kind = "executor says";
-      dot = DOT.say;
-      body = e.text;
-      break;
-    case "verify":
-      kind = `verifier · ${e.verdict.passed ? "passed" : "failed"}`;
-      dot = e.verdict.passed ? DOT.pass : DOT.fail;
-      body = e.verdict.reason;
-      break;
-    case "scored_steps":
-      kind = "eval check";
-      body = `compares step ${e.before} (before) with step ${e.after} (after)`;
-      break;
-    case "done":
-      kind = "done";
-      body = `${e.tool_calls ?? "?"} tool calls · ${e.model_calls ?? "?"} model calls · ${e.seconds ?? "?"} s · ${e.prompt_tokens ?? "?"} prompt tokens`;
-      break;
-    case "other":
-      kind = e.original_kind;
-      body = json(e.data);
-      break;
-  }
-
-  const alert = step && (step.diff.flagged > 0 || step.diff.blocked || step.diff.ok === false);
   return (
     <li
       data-step-index={item.stepIndex ?? undefined}
       onClick={target >= 0 ? () => onSelect(target) : undefined}
-      className={`relative flex gap-3 py-1.5 pr-3 pl-4 ${target >= 0 ? "cursor-pointer hover:bg-hover" : ""} ${isCurrent ? "bg-accent-soft" : ""}`}
+      className={`relative flex gap-3 py-1.5 pr-3 pl-4 ${target >= 0 ? "cursor-pointer hover:bg-hover" : ""} ${isCurrent ? "bg-accent-soft" : ""} ${
+        header ? "mt-1.5" : ""}`}
     >
-      <span className={`relative z-10 mt-[5px] size-[9px] shrink-0 rounded-full ring-[3px] ring-panel ${alert ? "bg-bad" : dot}`} />
-      <div className={`min-w-0 flex-1 ${dim ? "opacity-60" : ""}`}>
+      {/* inside a subtask attempt: a bracket down the left of the event column */}
+      {span && <span aria-hidden className={`absolute left-[34px] w-[2px] rounded-full ${header ? "top-3 bottom-0" : "inset-y-0"} ${
+        span.passed === true ? "bg-good/35" : span.passed === false ? "bg-bad/35" : "bg-line-strong/60"}`} />}
+      {header ? (
+        <span className={`relative z-10 mt-0.5 grid size-[15px] shrink-0 -translate-x-[3px] place-items-center rounded-full font-mono text-[8.5px] font-bold text-panel ring-[3px] ring-panel ${
+          span.passed === true ? "bg-good" : span.passed === false ? "bg-bad" : "bg-model"}`}>{span.n}</span>
+      ) : (
+        <span className={`relative z-10 mt-[5px] size-[9px] shrink-0 rounded-full ring-[3px] ring-panel ${alert ? "bg-bad" : DOT[v.tone]}`} />
+      )}
+      <div className={`min-w-0 flex-1 ${span && !header ? "pl-3" : ""} ${v.dim ? "opacity-60" : ""}`}>
         <div className="flex justify-between gap-2 text-[11px] text-muted">
-          <span className="font-medium">{kind}</span>
-          <span className="flex gap-2 font-mono">
+          <span className="font-medium">
+            {header ? <>subtask {span.n}{span.attempt > 1 ? ` · attempt ${span.attempt}` : ""}</> : v.label}
+          </span>
+          <span className="flex shrink-0 gap-2 font-mono">
+            {header && span.passed !== null && (
+              <span className={span.passed ? "text-good" : "text-bad"}>{span.passed ? "✓ check passed" : "✗ check failed"}</span>
+            )}
             {step?.diff.blocked && <span className="text-bad">blocked</span>}
             {step && <span>step {step.step}</span>}
           </span>
         </div>
-        <pre className={`mt-0.5 font-mono break-words whitespace-pre-wrap text-fg-2 ${dim ? "text-[11px]" : "text-[12px]"}`}>{body}</pre>
+        {heading && (
+          <p className={`mt-0.5 text-[12.5px] break-words ${header ? "font-semibold text-fg" : "font-medium text-fg"}`}>
+            {v.headingBy && <span className="mr-1.5 align-[1px] font-mono text-[9.5px] font-normal tracking-wide text-faint uppercase">{v.headingBy}</span>}
+            {heading}
+          </p>
+        )}
+        {v.chips.length > 0 && (
+          <div className="mt-1 flex flex-wrap gap-1">
+            {v.chips.map((c) => <span key={c} className="chip text-[11px]">{c}</span>)}
+          </div>
+        )}
+        {v.items.length > 0 && (
+          <ul className={`mt-1 flex flex-col gap-0.5 text-[12px] ${v.tone === "fail" ? "text-bad" : "text-fg-2"}`}>
+            {v.items.map((it, k) => <li key={k} className="font-mono break-words">{v.tone === "fail" ? "✗ " : ""}{it}</li>)}
+          </ul>
+        )}
+        {v.body && (
+          <pre className={`mt-0.5 font-mono break-words whitespace-pre-wrap text-fg-2 ${v.dim ? "text-[11px]" : "text-[12px]"}`}>{v.body}</pre>
+        )}
+        {v.model && (
+          <p className="mt-1 border-l-2 border-model/40 pl-2 text-[12.5px] leading-snug break-words whitespace-pre-wrap text-fg-2">
+            <span className="mr-1.5 align-[1px] font-mono text-[9.5px] tracking-wide text-faint uppercase">model output</span>
+            {v.model}
+          </p>
+        )}
       </div>
     </li>
   );
