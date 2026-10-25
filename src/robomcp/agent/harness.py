@@ -223,6 +223,8 @@ class Harness:
             self._log(res, "plan", plan=plan)
             if not plan.get("feasible", True):
                 res.final_text = f"规划判断无法完成：{plan.get('reason')}"
+                # The planner's refusal is the harness's report: infeasible orders only count when reported.
+                await self._call(robot, res, "report_infeasible", {"reason": str(plan.get("reason"))})
                 return
             user += "\n计划步骤：" + "；".join(plan.get("steps", []))
 
