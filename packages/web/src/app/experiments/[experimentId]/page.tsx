@@ -10,7 +10,7 @@ import { StatusBar } from "@/components/StatusBar";
 import { getAllEpisodes, getExperiment, getProject, getVersions } from "@/lib/api/queries";
 import { finishedCount, passKSeries } from "@/lib/chart";
 import { formatDate, formatMetric, pct, shortId } from "@/lib/format";
-import { perturbationLabel, versionLabels } from "@/lib/labels";
+import { perturbationLabel, taskTitle, versionLabels } from "@/lib/labels";
 import { metric, summarise } from "@/lib/metrics";
 import { outcomeGrid } from "@/lib/outcomes";
 import { suiteSlug } from "@/lib/suites";
@@ -223,7 +223,12 @@ export default async function ExperimentPage({ params, searchParams }: PageProps
             overall={{ key: "__overall", label: "all tasks", rate: r.scored ? (r.success_rate ?? null) : null, lo: r.wilson_95[0], hi: r.wilson_95[1],
               successes: r.successes, scored: r.scored, episodes: r.episodes }}
             rows={r.per_task.map((t) => ({
-              key: t.task_key, label: <span className="font-mono text-[12.5px]">{t.task_key}</span>,
+              key: t.task_key, label: (
+                <span className="flex min-w-0 flex-col leading-tight" title={`${taskTitle(t.task_key)} · ${t.task_key}`}>
+                  <span className="truncate text-[12.5px]">{taskTitle(t.task_key)}</span>
+                  <span className="truncate font-mono text-[10.5px] text-faint">{t.task_key}</span>
+                </span>
+              ),
               rate: t.scored ? (t.success_rate ?? null) : null, lo: t.wilson_95[0], hi: t.wilson_95[1],
               successes: t.successes, scored: t.scored, episodes: t.episodes,
             }))}
@@ -261,7 +266,10 @@ export default async function ExperimentPage({ params, searchParams }: PageProps
                     <td>
                       <span className="flex items-center gap-2 text-[12.5px]"><StatusDot status={ep.status} />{ep.status}</span>
                     </td>
-                    <td className="font-mono text-[12.5px]">{ep.task_key}</td>
+                    <td className="max-w-64 text-[12.5px]" title={`${taskTitle(ep.task_key)} · ${ep.task_key}`}>
+                      <span className="block truncate">{taskTitle(ep.task_key)}</span>
+                      <span className="block truncate font-mono text-[10.5px] text-faint">{ep.task_key}</span>
+                    </td>
                     <td className="num">{ep.seed}</td>
                     <td className="num">{ep.repeat_index}</td>
                     {METRICS.map(([k]) => (

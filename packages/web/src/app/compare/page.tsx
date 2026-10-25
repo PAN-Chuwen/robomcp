@@ -7,7 +7,7 @@ import { getExperiment, getProject, getVersions } from "@/lib/api/queries";
 import { api, unwrap } from "@/lib/api/server";
 import { verdictText } from "@/lib/compare";
 import { formatP, pct, shortId } from "@/lib/format";
-import { versionLabels } from "@/lib/labels";
+import { taskTitle, versionLabels } from "@/lib/labels";
 import { mosaic, type PairCell, pairedDelta } from "@/lib/mosaic";
 
 export const metadata: Metadata = { title: "Comparison" };
@@ -233,7 +233,10 @@ export default async function ComparePage({ searchParams }: PageProps<"/compare"
                     <span className="eyebrow text-right" title="pairs only the candidate / only the baseline solved">+ / −</span>
                     {tasks.map((t) => (
                       <div key={t.task_key} className="contents">
-                        <span className="truncate py-1.5 font-mono text-[12.5px]">{t.task_key}</span>
+                        <span className="flex min-w-0 flex-col py-1.5 leading-tight" title={`${taskTitle(t.task_key)} · ${t.task_key}`}>
+                          <span className="truncate text-[12.5px]">{taskTitle(t.task_key)}</span>
+                          <span className="truncate font-mono text-[10.5px] text-faint">{t.task_key}</span>
+                        </span>
                         <Dumbbell a={t.a} b={t.b} />
                         <span className="text-right font-mono text-[12px] whitespace-nowrap tabular-nums">
                           <span className="text-muted">{pct(t.a)}</span> → {pct(t.b)}

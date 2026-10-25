@@ -5,6 +5,7 @@ import { PageBody, TopBar } from "@/components/Crumbs";
 import { Race, type RacePanel } from "@/components/Race";
 import { getAllEpisodes, getProject, getProjectExperiments, getVersions } from "@/lib/api/queries";
 import { api, getArtifact } from "@/lib/api/server";
+import { taskTitle } from "@/lib/labels";
 import { metric } from "@/lib/metrics";
 import { poseTrackFromLog, tcpOffset } from "@/lib/poses";
 import { contested, firstContested, MAX_LANES, outcomeSplits, pickRaceExperiments, raceLane, raceQuery, raceSpace } from "@/lib/race";
@@ -100,9 +101,12 @@ export default async function RacePage({ params, searchParams }: PageProps<"/pro
         <header className="flex flex-col gap-3">
           <p className="eyebrow">Race · {group.name} · same scene, same injected failures</p>
           <h1 className="text-[22px] leading-tight font-semibold tracking-[-0.015em]">
-            {goal ?? task ?? "No task"}
-            {goal && task && <span className="ml-2 font-mono text-[14px] font-normal text-muted">{task}</span>}
+            {taskTitle(task, goal)}
+            {task && <span className="ml-2 font-mono text-[14px] font-normal text-muted">{task}</span>}
           </h1>
+          {goal && goal !== taskTitle(task, goal) && (
+            <p className="-mt-1.5 text-[13px] text-muted"><span className="font-mono text-[11px] text-faint">prompt</span> {goal}</p>
+          )}
           {chips.length > 0 && (
             <div className="flex flex-wrap gap-1.5">{chips.map((c) => <span key={c} className="chip">{c}</span>)}</div>
           )}
@@ -111,7 +115,7 @@ export default async function RacePage({ params, searchParams }: PageProps<"/pro
         <section className="pane flex flex-col gap-3 px-4 py-3">
           <Picker label="Task">
             {group.tasks.map((t) => (
-              <Chip key={t} href={`${base}/race${raceQuery({ task: t, repeat, experiments: ids })}`} active={t === task} mono contested={taskContested(t)}>{t}</Chip>
+              <Chip key={t} href={`${base}/race${raceQuery({ task: t, repeat, experiments: ids })}`} active={t === task} mono contested={taskContested(t)} title={taskTitle(t)}>{t}</Chip>
             ))}
           </Picker>
           <div className="flex flex-wrap gap-x-6 gap-y-3">
@@ -172,16 +176,17 @@ function Picker({ label, children }: { label: string; children: React.ReactNode 
   );
 }
 
-function Chip({ href, active, mono, contested, children }: {
+function Chip({ href, active, mono, contested, title, children }: {
   href: string;
   active: boolean;
   mono?: boolean;
   contested?: boolean;
+  title?: string;
   children: React.ReactNode;
 }) {
   return (
     <Link href={href} scroll={false} aria-current={active ? "true" : undefined}
-      title={contested ? "the racing harnesses disagree here" : undefined}
+      title={[title, contested ? "the racing harnesses disagree here" : null].filter(Boolean).join(" · ") || undefined}
       className={`inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-xs transition-colors ${mono ? "font-mono" : ""} ${
         active ? "bg-fg text-panel" : "bg-subtle text-fg-2 hover:bg-hover hover:text-fg"}`}>
       {children}

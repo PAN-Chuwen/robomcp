@@ -8,6 +8,7 @@ import { ForestAxis, ForestMark } from "@/components/ForestPlot";
 import { StatusDot } from "@/components/StatusBadge";
 import { getAllEpisodes, getProject, getProjectExperiments, getVersions } from "@/lib/api/queries";
 import { formatDate, formatMetric, pct } from "@/lib/format";
+import { taskTitle } from "@/lib/labels";
 import { pickRaceExperiments, raceQuery } from "@/lib/race";
 import {
   cellTone,
@@ -239,8 +240,9 @@ export default async function SuitePage({ params, searchParams }: PageProps<"/pr
             <div className="grid min-w-max gap-[3px]" style={{ gridTemplateColumns: `minmax(11rem,15rem) repeat(${group.tasks.length}, minmax(5.5rem,1fr)) 5.5rem` }}>
               <span />
               {group.tasks.map((t) => (
-                <Link key={t} href={`${base}/race${raceQuery({ task: t })}`} className="truncate px-1 pb-1 text-center font-mono text-[11.5px] text-muted hover:text-fg" title={`race ${t}`}>
-                  {t}
+                <Link key={t} href={`${base}/race${raceQuery({ task: t })}`} className="flex min-w-0 flex-col justify-end px-1 pb-1 text-center text-muted hover:text-fg" title={`${taskTitle(t)} · race ${t}`}>
+                  <span className="line-clamp-2 text-[11.5px] leading-tight text-fg-2">{taskTitle(t)}</span>
+                  <span className="truncate font-mono text-[10.5px] text-faint">{t}</span>
                 </Link>
               ))}
               <span className="px-1 pb-1 text-center text-[11.5px] text-muted">all tasks</span>
@@ -253,7 +255,7 @@ export default async function SuitePage({ params, searchParams }: PageProps<"/pr
                     const bg = tone === "none" ? undefined : `color-mix(in srgb, var(--${tone}) ${Math.round(alpha * 100)}%, transparent)`;
                     return (
                       <Link key={c.task} href={`${base}/race${raceQuery({ task: c.task, seed, experiments: raceWith(r.id) })}`}
-                        title={`${label(r.id)} · ${c.task}: ${c.successes}/${c.scored} succeeded — race seed ${seed}`}
+                        title={`${label(r.id)} · ${taskTitle(c.task)}: ${c.successes}/${c.scored} succeeded — race seed ${seed}`}
                         className={`grid h-10 place-items-center rounded-md font-mono text-[12.5px] tabular-nums transition-transform hover:scale-[1.04] hover:outline-2 hover:outline-fg/40 ${
                           tone === "none" ? "border border-dashed border-line text-faint" : alpha > 0.5 ? "text-white" : "text-fg"}`}
                         style={{ background: bg }}>

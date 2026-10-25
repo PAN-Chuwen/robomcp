@@ -7,6 +7,7 @@ import { getEpisode, getExperiment, getProject, getProjectExperiments, getVersio
 import { api, getArtifact } from "@/lib/api/server";
 import { beliefTrack, describeDivergence, describeReveal } from "@/lib/belief";
 import { formatDate, formatMetric, shortId } from "@/lib/format";
+import { taskTitle } from "@/lib/labels";
 import { poseTrackFromLog } from "@/lib/poses";
 import { pickRaceExperiments, raceQuery } from "@/lib/race";
 import { joinRun } from "@/lib/run";
@@ -77,7 +78,10 @@ export default async function EpisodePage({ params }: PageProps<"/episodes/[epis
           <p className="eyebrow">
             Episode · {ep.task_key} · seed {ep.seed} · repeat {ep.repeat_index}
           </p>
-          <h1 className="text-[22px] leading-tight font-semibold tracking-[-0.015em]">{s?.goal || ep.task_key}</h1>
+          <h1 className="text-[22px] leading-tight font-semibold tracking-[-0.015em]">{taskTitle(ep.task_key, s?.goal)}</h1>
+          {s?.goal && s.goal !== taskTitle(ep.task_key, s.goal) && (
+            <p className="-mt-1.5 text-[13px] text-muted"><span className="font-mono text-[11px] text-faint">prompt</span> {s.goal}</p>
+          )}
           <div className="flex flex-wrap items-center gap-1.5">
             {s && <span className="chip">mode {s.mode}</span>}
             {s?.model && <span className="chip">{s.model}</span>}
