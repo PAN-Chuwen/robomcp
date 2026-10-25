@@ -60,13 +60,14 @@
         friction="0.08 0.005 0.0001" rgba="0.95 0.85 0.2 1"/>
     </body>
 
-    <!-- tote: 10 x 10 cm floor, 3 cm walls -->
+    <!-- tote: 14 x 14 cm floor, 3 cm walls. At 10 cm the single moving jaw, swinging out, hit the wall when
+         picking an item out of a corner slot (6/6 blocked). -->
     <body name="tray" pos="0.12 0.20 0">
-      <geom class="tote" name="tray_floor" size="0.05 0.05 0.002" pos="0 0 0.002"/>
-      <geom class="tote" size="0.05 0.002 0.015" pos="0 0.048 0.017"/>
-      <geom class="tote" size="0.05 0.002 0.015" pos="0 -0.048 0.017"/>
-      <geom class="tote" size="0.002 0.05 0.015" pos="0.048 0 0.017"/>
-      <geom class="tote" size="0.002 0.05 0.015" pos="-0.048 0 0.017"/>
+      <geom class="tote" name="tray_floor" size="0.07 0.07 0.002" pos="0 0 0.002"/>
+      <geom class="tote" size="0.07 0.002 0.015" pos="0 0.068 0.017"/>
+      <geom class="tote" size="0.07 0.002 0.015" pos="0 -0.068 0.017"/>
+      <geom class="tote" size="0.002 0.07 0.015" pos="0.068 0 0.017"/>
+      <geom class="tote" size="0.002 0.07 0.015" pos="-0.068 0 0.017"/>
     </body>
   </worldbody>
 </mujoco>
