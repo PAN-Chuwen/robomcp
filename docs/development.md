@@ -2,17 +2,10 @@
 
 Active work only; direction and order in `docs/roadmap.md` (details: `scenarios-plan.md`, `platform-plan.md`).
 
-## Scenarios, phase A (from `scenarios-plan.md`)
+## Roadmap step 1 leftovers
 
-- [ ] Contact monitor per skill (arm vs table / tray / obstacles / other objects, steps + peak force): truth gets
-      bodies, observation gets joint tracking error and stall
-- [ ] Failure codes on skill results (`grasp_missed`, `blocked`, `unreachable`, `ik_residual`, `dropped`,
-      `gate_blocked`); a stalled approach must not report `grasp missed`
-- [ ] IK accepts up to 10 mm residual while the grasp budget is 6 mm: tighten to ≤ 4 mm or re-seed, rerun
-      `probe_grasp.py`
-- [ ] Reachability map per model hash; safety gate and scene generator use it instead of the `WORKSPACE` box
-- [ ] Episode metrics: collision steps, peak force, path length, sim time, tokens; then rerun the eval (ideal and
-      delayed slip)
+- [ ] Reachability map per model hash for the scene generator (step 3); the gate keeps its box, IK refuses the rest
+- [ ] Web: show failure codes and arm contacts on the episode page (metrics are in the API already)
 
 ## Roadmap step 2: perception from cameras
 

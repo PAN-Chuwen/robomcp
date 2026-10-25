@@ -138,7 +138,8 @@ API key: `DEEPSEEK_API_KEY` or `GEMINI_API_KEY` in `.env` (gitignored); on macOS
 
 ## CLI / tool reference
 
-- MCP tools: `get_scene`, `look`, `pick`, `place_in_tray`, `place_at`, `move_to`, `set_gripper`, `go_home`, `reset_scene`, `start_recording`, `save_recording`. Skills return `{ok, message, scene}`.
+- MCP tools: `get_scene`, `look`, `pick`, `place_in_tray`, `place_at`, `move_to`, `set_gripper`, `go_home`, `reset_scene`, `start_recording`, `save_recording`. Skills return `{ok, message, error, scene}`; `error` is a failure code
+  (`SkillError` in `sim.py`: `grasp_missed`, `blocked`, `unreachable`, … plus `gate_blocked`).
 - Harness hides `look`, `start_recording`, `save_recording`, `reset_scene` from the model (`HIDDEN_TOOLS`).
 - Env read by the server: `ROBOMCP_LIVE_DIR` (write live frames + real-time pacing), `ROBOMCP_SLIP` (failure probability), `ROBOMCP_SLIP_MODE` (`immediate` | `delayed`).
 - Platform API (`Authorization: Bearer rmcp_…`, OpenAPI at `/docs`): `GET /healthz`, `GET /v1/me`,
