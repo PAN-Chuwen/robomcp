@@ -208,6 +208,27 @@ sim worker 每个 episode 一个进程，环境通过 MCP 对外，外部 agent 
   - **侧边栏怎么知道当前项目**：布局拿不到子路由的参数。用一个和页面路由一一对应的 parallel route（@sidebar），各自在服务端查出 project；React cache() 让侧边栏和页面共用同一次 API 调用。
 - **证据**：packages/web 下 vitest 从 39 个增加到 97 个（belief、poses、timeline、model、mosaic、outcomes、chart、metrics 等，用两份真实运行做 fixture：一份没有位姿的 bare delayed-slip 失败集，一份带位姿的 plan 集）；lint、类型检查、`next build` 通过；在开发库的真实数据上截图核对了 desktop / phone、亮 / 暗四种组合（3D 用 SwiftShader 渲染）。
 
+### 19. 3D 回放的数据管线：仿真记录位姿，浏览器只负责摆放
+
+- **我的问题**："放托盘的我想搞3d形式的"
+- **一开始的方案**：episode log 每一步只记录观测和真值（方块坐标），回放页把这些坐标画成俯视 2D 图。
+- **遇到的问题**：2D 图里没有机械臂，看不到抓取和放置的动作过程。只有每次调用结束时的方块坐标，没有中间的运动，也不知道每个连杆的姿态。
+- **考虑过的方案**：
+  - 录视频：每集都要渲染和存储，文件大，没法转视角，也画不了"agent 以为的方块"。
+  - 浏览器里跑 MuJoCo WASM：要再仿真一遍，和服务端的结果可能不一致，工程量也大。
+  - 只记关节角，在浏览器里做正运动学：要在 JS 里重写一遍运动学树，容易和 MuJoCo 对不上。
+  - 记录每个刚体的世界位姿，浏览器只做摆放：浏览器不需要懂物理和运动学，最简单，也一定和仿真一致。
+- **最后的方案**：选了最后一种。
+  - 仿真端以 25 Hz 采样 12 个刚体的位置和四元数，按工具调用切段，写进 episode log 每一步的 `poses` 字段，header 里写 `pose_bodies`（`d928888`，`src/robomcp/sim.py` 的 `track_poses` / `take_pose_frames`）。
+  - 几何体直接从 MuJoCo 编译后的模型里导出：网格已经被 MuJoCo 缩放、重新居中过，geom 的局部位姿和记录下来的刚体位姿天然对齐（`b356907`，`src/robomcp/scene_export.py`）。
+  - 前端由 redesign agent 用 three.js / react-three-fiber 实现（见第 18 条）。
+  - 每一步最后一帧一定保留，所以 3D 里看到的姿态和评分用的真值是同一时刻的。
+- **数据**：
+  - 每集约 165 KB（一次 pick 120 帧，一次 place_in_tray 118 帧）。几何文件 5.8 MB，32.5 万个三角面。
+  - 正在运行的 worker 每集都会新起 MCP server 子进程，所以不用重启，之后的集就自动带上了位姿。
+  - 新跑了 5 集 bare + delayed slip（seed 1），其中 red 那一集在 3D 里看得到：幽灵方块留在托盘里（agent 在第 4 步看到的），真实方块在托盘外 64.1 mm。
+  - robomcp 测试共 21 个（新增：位姿轨迹的测试，导出的覆盖面和网格索引的测试）。
+
 ## 面试可能问到的
 
 - **为什么不让 LLM 直接控制关节？** 见第 1 条。分层（System 2 规划 + System 1 执行）也是业界主流（Gemini Robotics-ER + VLA、π0.5、GR00T N1）。
