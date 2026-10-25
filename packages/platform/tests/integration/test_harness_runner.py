@@ -96,7 +96,7 @@ def test_closed_loop_notices_the_slip_when_it_looks_again_before_done(tmp_path):
     assert result.success is True
     trace = [json.loads(line) for line in Path(result.trace_uri.removeprefix("file://")).read_text().splitlines()]
     reobserve = next(e for e in trace if e["kind"] == "reobserve")
-    assert any("离开了箱子" in c for c in reobserve["changes"])  # the harness saw red_cube leave the tray
+    assert any("left the tray" in c for c in reobserve["changes"])  # the harness saw red_cube leave the tray
 
 
 PLAN_RED = json.dumps({"infeasible": [], "subtasks": [{"goal": "把 red_cube 放进箱子",
@@ -108,7 +108,7 @@ def test_hierarchical_checks_each_subtask_postcondition(tmp_path):
     result = _runner(tmp_path, calls).run(_spec({"key": "red"}, config={"mode": "hierarchical"}))
     trace = [json.loads(line) for line in Path(result.trace_uri.removeprefix("file://")).read_text().splitlines()]
     checks = [e for e in trace if e["kind"] == "check"]
-    assert result.success is True and checks[0]["passed"] is True and checks[-1]["goal"] == "最终检查"
+    assert result.success is True and checks[0]["passed"] is True and checks[-1]["goal"] == "final check"
 
 
 def test_hierarchical_reports_what_the_planner_found_infeasible(tmp_path):

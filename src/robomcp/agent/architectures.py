@@ -60,11 +60,11 @@ class WorldState:
         for o in scene["objects"]:
             prev = self.seen.get(o["name"])
             if prev is None:
-                changes.append(f"新看到 {o['name']}")
+                changes.append(f"newly seen: {o['name']}")
             elif prev["in_tray"] != o["in_tray"]:
-                changes.append(f"{o['name']} {'进了箱子' if o['in_tray'] else '离开了箱子'}")
+                changes.append(f"{o['name']} {'entered the tray' if o['in_tray'] else 'left the tray'}")
             elif max(abs(a - b) for a, b in zip(prev["position"][:2], o["position"][:2])) > 0.02:
-                changes.append(f"{o['name']} 移动了 {100 * max(abs(a - b) for a, b in zip(prev['position'][:2], o['position'][:2])):.0f} cm")
+                changes.append(f"{o['name']} moved {100 * max(abs(a - b) for a, b in zip(prev['position'][:2], o['position'][:2])):.0f} cm")
             self.seen[o["name"]] = {"in_tray": o["in_tray"], "position": o["position"], "step": step}
         return changes
 
@@ -149,12 +149,12 @@ SUB_EXECUTOR_NOTE = """
 def _missing(expect: dict, scene: dict | None) -> list[str]:
     """Postconditions the observation does not satisfy."""
     if scene is None:
-        return ["场景读取失败"]
+        return ["scene read failed"]
     in_tray = {o["name"] for o in scene["objects"] if o["in_tray"]}
     visible = {o["name"] for o in scene["objects"]}
-    out = [f"{n} 不在箱子里" + ("（相机没看到它）" if n not in visible else "")
+    out = [f"{n} not in the tray" + (" (not visible to the camera)" if n not in visible else "")
            for n in expect.get("in_tray", []) if n not in in_tray]
-    out += [f"{n} 还在箱子里" for n in expect.get("not_in_tray", []) if n in in_tray]
+    out += [f"{n} still in the tray" for n in expect.get("not_in_tray", []) if n in in_tray]
     return out
 
 
@@ -217,7 +217,7 @@ async def solve_hierarchical(h: Harness, robot, tools, goal: str, scene: str, re
     if final_expect:
         after = await h._call(robot, res, "get_scene", {})
         missing = _missing(final_expect, _scene_of(after))
-        h._log(res, "check", goal="最终检查", passed=not missing, missing=missing)
+        h._log(res, "check", goal="final check", passed=not missing, missing=missing)
         if missing:
             messages = [{"role": "system", "content": EXECUTOR_PROMPT + SUB_EXECUTOR_NOTE},
                         {"role": "user", "content": f"总任务：{goal}\n最终检查没通过：{'；'.join(missing)}。"
