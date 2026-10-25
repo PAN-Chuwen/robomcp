@@ -40,7 +40,8 @@ robomcp/
     │                               #   (three cubes, tray), kitting.xml (cubes, can, soap, walled tote)
     └── agent/
         ├── llm.py                  # OpenAI-compatible client (DeepSeek / Gemini), token + cache accounting
-        ├── harness.py              # Harness: executor loop, planner and verifier sub-agents, traces
+        ├── harness.py              # Harness: executor loop, planner and verifier sub-agents, traces; config axes
+        │                           #   (planning, verification, reobserve, recovery), presets bare / verify / plan
         ├── tasks.py                # eval tasks with scene-based success checks
         ├── replay.py               # re-run an episode log on a fresh sim, compare each step, write viewer
         ├── replay.html             # static replay viewer (frames + timeline + per-step check)
@@ -147,6 +148,9 @@ API key: `DEEPSEEK_API_KEY` or `GEMINI_API_KEY` in `.env` (gitignored); on macOS
 - MCP tools: `get_scene`, `look`, `pick`, `place_in_tray`, `place_at`, `move_to`, `set_gripper`, `go_home`, `reset_scene`, `report_infeasible`, `start_recording`, `save_recording`. Skills return `{ok, message, error, scene}`; `error` is a failure code
   (`SkillError` in `sim.py`: `grasp_missed`, `blocked`, `unreachable`, … plus `gate_blocked`).
 - Harness hides `look`, `start_recording`, `save_recording`, `reset_scene` from the model (`HIDDEN_TOOLS`).
+- Agent config (platform agent versions, `Harness(config=…)`): `mode` picks a preset (`bare` | `verify` | `plan`), and
+  any axis overrides it: `planning` (`none` | `upfront`), `verification` (`none` | `end`), `reobserve` (bool: read the
+  scene again before accepting "done"), `recovery` (`free` | `guided`: hint per failure code). See `harness.AXES`.
 - Env read by the server: `ROBOMCP_SCENE` (`tabletop` | `kitting`), `ROBOMCP_PERCEPTION` (`oracle` | `seg-depth` |
   `colour-depth`), `ROBOMCP_DEPTH_NOISE_M`, `ROBOMCP_EXTRINSIC` (`dx,dy,dz,yaw_deg`), `ROBOMCP_LIVE_DIR` (write live
   frames + real-time pacing), `ROBOMCP_SLIP` (failure probability), `ROBOMCP_SLIP_MODE` (`immediate` | `delayed`).
