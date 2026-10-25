@@ -124,20 +124,23 @@ class TabletopSim:
 
     # ------------------------------------------------------------------ state
 
-    def reset(self, layout: dict[str, tuple[float, float]] | None = None, seed: int | None = None) -> None:
+    def reset(self, layout: dict[str, tuple[float, ...]] | None = None, seed: int | None = None) -> None:
+        """Layout: object → (x, y) or (x, y, yaw); unlisted objects keep their model positions."""
         self._rng = random.Random(seed)
         self._pending_bounce = None
         self._touch_ok = None
         self._seen.clear()
         self.perception.reset(seed)
+        self.reported_infeasible: str | None = None  # set by the report_infeasible tool, read by task checks
         mujoco.mj_resetData(self.model, self.data)
         self.data.qpos[self._arm_qadr] = HOME_Q
         self.data.qpos[self._grip_qadr] = GRIPPER_OPEN
         self.data.ctrl[:5] = HOME_Q
         self.data.ctrl[5] = GRIPPER_OPEN
-        for name, (x, y) in (layout or {}).items():
+        for name, pose in (layout or {}).items():
+            x, y, yaw = (*pose, 0.0)[:3]
             adr = self.model.joint(self.model.body(name).jntadr[0]).qposadr[0]
-            self.data.qpos[adr : adr + 7] = [x, y, self.half_height(name), 1, 0, 0, 0]
+            self.data.qpos[adr : adr + 7] = [x, y, self.half_height(name), np.cos(yaw / 2), 0, 0, np.sin(yaw / 2)]
         mujoco.mj_forward(self.model, self.data)
         self.frames.clear()
         if self._pose_frames is not None:
@@ -216,7 +219,8 @@ class TabletopSim:
 
     def truth(self) -> dict:
         """The true scene, same shape as observe(); holding names the object."""
-        return self._scene([self.object_state(n) for n in self.objects], self.held_object())
+        return {**self._scene([self.object_state(n) for n in self.objects], self.held_object()),
+                "reported_infeasible": self.reported_infeasible}
 
     def tip_position(self) -> np.ndarray:
         return self.data.site_xpos[self.model.site(self._site).id].copy()

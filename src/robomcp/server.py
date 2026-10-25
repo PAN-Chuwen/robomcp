@@ -6,6 +6,7 @@ import functools
 import hashlib
 import inspect
 import json
+import math
 import os
 import random
 from pathlib import Path
@@ -63,7 +64,7 @@ class EpisodeLog:
         self.path, self.steps = path, 0
         path.parent.mkdir(parents=True, exist_ok=True)
         sim.track_poses()
-        self._write({"kind": "episode", "slip": sim.slip, "slip_mode": sim.slip_mode,
+        self._write({"kind": "episode", "scene": sim.scene, "slip": sim.slip, "slip_mode": sim.slip_mode,
                      "perception": sim.perception.name, "perception_config": sim.perception.describe(),
                      "mujoco": mujoco.__version__,
                      "fingerprint": environment_fingerprint(), "pose_bodies": sim.pose_bodies,
@@ -192,7 +193,9 @@ async def go_home() -> dict:
 async def reset_scene(seed: int | None = None) -> dict:
     """Reset the arm and scatter the cubes. With a seed, cube positions are randomized reproducibly."""
     layout = None
-    if seed is not None:
+    if seed is not None and sim.scene == "kitting":
+        layout = _cluttered_layout(random.Random(seed))
+    elif seed is not None:
         rng = random.Random(seed)
         layout, taken = {}, []
         for name in sim.objects:
@@ -204,6 +207,28 @@ async def reset_scene(seed: int | None = None) -> dict:
             layout[name] = (x, y)
     sim.reset(layout, seed=seed)
     return _result(True, "scene reset")
+
+
+def _cluttered_layout(rng: random.Random) -> dict[str, tuple[float, float, float]]:
+    """Kitting: every item somewhere in front of the arm, 4.5 cm apart (closer than the 10 cm open jaws, so
+    neighbours can get in the way), each turned by a random yaw."""
+    layout: dict[str, tuple[float, float, float]] = {}
+    for name in sim.objects:
+        while True:
+            x, y = rng.uniform(0.15, 0.28), rng.uniform(-0.13, 0.10)
+            if all((x - a) ** 2 + (y - b) ** 2 > 0.045**2 for a, b, _ in layout.values()):
+                break
+        layout[name] = (x, y, rng.uniform(-math.pi, math.pi))
+    return layout
+
+
+@server.tool()
+@recorded
+async def report_infeasible(reason: str) -> dict:
+    """Report that the task (or part of it) cannot be done, and why. Use it instead of giving up silently."""
+    sim.settle_pending()
+    sim.reported_infeasible = reason
+    return _result(True, "reported")
 
 
 @server.tool()

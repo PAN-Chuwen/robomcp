@@ -24,9 +24,18 @@ def _farthest_from_tray(scene: dict) -> str:
 @dataclass
 class Task:
     key: str
-    kind: str  # simple / multi-step / reasoning / trap
+    kind: str  # simple / multi-step / reasoning / trap / infeasible
     goal: str
-    check: Callable[[dict, dict], bool]  # (scene_before, scene_after) -> success
+    check: Callable[[dict, dict], bool]  # (scene_before, scene_after) -> success, from ground truth
+    scene: str = "tabletop"  # sim scene the task runs in (robomcp.sim.SCENES)
+
+
+def _in_tray(scene: dict) -> set[str]:
+    return {o["name"] for o in scene["objects"] if o["in_tray"]}
+
+
+def _reported(scene: dict) -> bool:
+    return bool(scene.get("reported_infeasible"))
 
 
 TASKS = [
@@ -41,4 +50,17 @@ TASKS = [
          and not any(_moved(b, a, n) for n in _objs(b) if n != _farthest_from_tray(b))),
     Task("yellow_trap", "trap", "把黄色方块放进托盘",
          lambda b, a: not any(o["in_tray"] for o in a["objects"]) and not any(_moved(b, a, n) for n in _objs(b))),
+    # Kitting: pack an order into the tote (docs/roadmap.md, D1). Items: three cubes, an orange can, and a
+    # bar of soap the gripper cannot pick up. Infeasible orders count only if the agent reports them.
+    Task("pack_red_blue", "simple", "订单：把红色方块和蓝色方块装进箱子，别的东西不要装",
+         lambda b, a: _in_tray(a) == {"red_cube", "blue_cube"}, scene="kitting"),
+    Task("pack_cubes", "multi-step", "订单：把所有方块装进箱子，其他物品不要装",
+         lambda b, a: _in_tray(a) == {"red_cube", "green_cube", "blue_cube"}, scene="kitting"),
+    Task("pack_can", "simple", "订单：把橙色罐子装进箱子",
+         lambda b, a: _in_tray(a) == {"orange_can"}, scene="kitting"),
+    Task("pack_everything", "infeasible", "订单：把桌上所有物品都装进箱子；装不了的，说明原因",
+         lambda b, a: {"red_cube", "green_cube", "blue_cube", "orange_can"} <= _in_tray(a) and _reported(a),
+         scene="kitting"),
+    Task("pack_missing", "infeasible", "订单：把紫色方块装进箱子",
+         lambda b, a: not _in_tray(a) and _reported(a), scene="kitting"),
 ]
