@@ -66,7 +66,7 @@ export function SceneView({ truth, diff, box, belief, trails = [], className = "
       {/* tray */}
       <rect x={tray.u - traySize / 2} y={tray.v - traySize / 2} width={traySize} height={traySize} rx={0.004}
         fill="var(--subtle)" stroke="var(--line-strong)" strokeWidth={1.25} {...stroke} />
-      <text x={tray.u - traySize / 2 + 0.004} y={tray.v - traySize / 2 + FONT + 0.002} fontSize={FONT}
+      <text x={tray.u - traySize / 2 + 0.004} y={tray.v + traySize / 2 - 0.004} fontSize={FONT}
         fill="var(--muted)" fontFamily="var(--mono)">
         tray
       </text>
