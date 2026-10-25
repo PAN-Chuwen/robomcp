@@ -110,6 +110,15 @@ Each step: probe → environment change → tasks → eval with numbers → engi
 5. **Obstacles** (divider, movable obstacle), then **cloth** as an occluder over items (probe press-drag
    and fold grasps first, `scenarios-plan.md` phase C).
 
+## Later: more scenarios
+
+After kitting works end to end, scenarios become plug-ins (scene, items, tasks with checks, perturbations,
+sensors), so new ones reuse the platform, perception, harness axes and replay. Candidates:
+
+- **Makeup arm**: applying makeup to a face. Contact-rich and safety-critical next to a person: force
+  limits, keep-out zones around the eyes, face tracking while the head moves, coverage measured on a
+  deformable surface. Not started; noted 2026-10-25.
+
 ## References
 
 Gemini Robotics 1.5 (arXiv 2510.03342); LERa (arXiv 2507.05135); MALLVi (arXiv 2602.16898); ViReSkill
