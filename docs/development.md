@@ -1,6 +1,6 @@
 # Development
 
-Active work only; see `docs/platform-plan.md` and `docs/scenarios-plan.md` for the plans.
+Active work only; direction and order in `docs/roadmap.md` (details: `scenarios-plan.md`, `platform-plan.md`).
 
 ## Scenarios, phase A (from `scenarios-plan.md`)
 
@@ -13,6 +13,15 @@ Active work only; see `docs/platform-plan.md` and `docs/scenarios-plan.md` for t
 - [ ] Reachability map per model hash; safety gate and scene generator use it instead of the `WORKSPACE` box
 - [ ] Episode metrics: collision steps, peak force, path length, sim time, tokens; then rerun the eval (ideal and
       delayed slip)
+
+## Roadmap step 2: perception from cameras
+
+- [ ] Wrist camera on the SO-101 camera mount; look pose that parks the arm out of the top camera's view
+- [ ] Perception modes `seg-depth`, `colour-depth`, `vlm-point-depth` behind `Perception`; sensor perturbations
+      (depth noise, extrinsic offset, resolution) in experiment `Perturbations`
+- [ ] Observations as detections (label, position, uncertainty, seen-at step, visible fraction); skills re-detect
+      with the wrist camera before closing; oracle only as an upper-bound mode
+- [ ] Rerun the eval per perception mode and record what perception alone costs
 
 ## M1: platform skeleton
 
