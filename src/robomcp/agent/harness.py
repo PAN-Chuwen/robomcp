@@ -51,8 +51,12 @@ LIVE_DIR = PROJECT_ROOT / "out" / "live"
 
 
 def _server_params(episode_log: Path, live: bool, slip: float = 0.0,
-                   slip_mode: str = "immediate") -> StdioServerParameters:
+                   slip_mode: str = "immediate", perception: dict | None = None) -> StdioServerParameters:
     env = dict(os.environ)
+    perception = perception or {}
+    env["ROBOMCP_PERCEPTION"] = perception.get("mode", "oracle")
+    env["ROBOMCP_DEPTH_NOISE_M"] = str(perception.get("depth_noise_m", 0.0))
+    env["ROBOMCP_EXTRINSIC"] = ",".join(str(v) for v in perception.get("extrinsic", (0, 0, 0, 0)))
     env["ROBOMCP_EPISODE_LOG"] = str(episode_log)
     if live:
         env["ROBOMCP_LIVE_DIR"] = str(LIVE_DIR)
@@ -94,12 +98,13 @@ class RunResult:
 class Harness:
     def __init__(self, mode: str = "plan", max_turns: int = 20, max_verify: int = 2, verbose: bool = True,
                  on_event=None, live: bool = False, slip: float = 0.0, slip_mode: str = "immediate",
-                 llm: LLM | None = None, trace_dir: Path = TRACE_DIR):
+                 llm: LLM | None = None, trace_dir: Path = TRACE_DIR, perception: dict | None = None):
         assert mode in ("bare", "verify", "plan"), mode
         self.mode, self.max_turns, self.max_verify, self.verbose = mode, max_turns, max_verify, verbose
         self.on_event, self.live = on_event, live  # on_event(dict) feeds the web console
         self.slip = slip  # probability of a silent placement failure injected by the simulator
         self.slip_mode = slip_mode  # "immediate" (visible in the tool result) or "delayed" (tool result is stale)
+        self.perception = perception  # perception mode and sensor error for the server (robomcp.perception)
         self.llm = llm or LLM()  # injectable: the platform worker and tests pass their own client
         self.trace_dir = trace_dir
 
@@ -184,9 +189,10 @@ class Harness:
         res.trace_path = str(self.trace_dir / f"{run_id}.jsonl")
         res.episode_log = str(self.trace_dir / f"{run_id}.env.jsonl")
         self._log(res, "start", goal=goal, mode=self.mode, seed=seed, slip=self.slip,
-                  slip_mode=self.slip_mode, trace_version=TRACE_VERSION, episode_log=Path(res.episode_log).name,
+                  slip_mode=self.slip_mode, perception=self.perception, trace_version=TRACE_VERSION, episode_log=Path(res.episode_log).name,
                   mujoco=mujoco.__version__, model=self.llm.model)
-        async with Client(_server_params(Path(res.episode_log), self.live, self.slip, self.slip_mode)) as robot:
+        async with Client(_server_params(Path(res.episode_log), self.live, self.slip, self.slip_mode,
+                                         self.perception)) as robot:
             tools = mcp_to_openai_tools((await robot.list_tools()).tools, HIDDEN_TOOLS)
             await self._call(robot, res, "reset_scene", {"seed": seed} if seed is not None else {})
             if record:
