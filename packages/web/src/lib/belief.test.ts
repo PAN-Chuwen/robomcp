@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { beliefTrack, describeDivergence, seenBy } from "./belief";
+import { beliefTrack, describeDivergence, describeReveal, seenBy } from "./belief";
 import { joinRun } from "./run";
 
 const fixture = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
@@ -61,6 +61,7 @@ describe("beliefTrack on a verified success", () => {
     const track = beliefTrack(plan);
     expect(track.onsets).toEqual([]);
     expect(track.atScored).toEqual([]);
+    expect(track.revealed).toEqual([]);
     const red = track.steps[5].objects.find((o) => o.name === "red_cube")!;
     expect(red).toMatchObject({ seenAt: 5, stale: false });
     expect(track.steps[6].objects.find((o) => o.name === "red_cube")).toMatchObject({ seenAt: 5, stale: true, diverged: false });
@@ -90,5 +91,36 @@ describe("beliefTrack holding", () => {
       ["red_cube", "moved"],
       ["gripper", "dropped"],
     ]);
+  });
+});
+
+describe("beliefTrack revealed", () => {
+  it("records a slip the verifier's read exposes, and does not count it as a divergence", () => {
+    const scene = (inTray: boolean, pos: number[]) => ({
+      objects: [{ name: "red_cube", position: pos, in_tray: inTray }],
+      tray: { position: [0.12, 0.2, 0], size_m: 0.08 },
+      gripper: { position: [0.1, 0.2, 0.08], opening: 1.2, holding: false },
+    });
+    const inTray = scene(true, [0.138, 0.217, 0.016]);
+    const out = scene(false, [0.19, 0.18, 0.012]);
+    const log = [
+      { kind: "episode" },
+      { kind: "step", step: 0, tool: "place_in_tray", args: {}, observation: { ok: true, scene: inTray }, truth: inTray },
+      { kind: "step", step: 1, tool: "get_scene", args: {}, observation: out, truth: out },
+    ].map((r) => JSON.stringify(r)).join("\n");
+    const trace = [
+      { kind: "start", trace_version: 3 },
+      { kind: "tool", name: "place_in_tray", args: {}, step: 0 },
+      { kind: "harness_call", name: "get_scene", args: {}, step: 1 },
+      { kind: "verify", verdict: { passed: false, reason: "not in tray" } },
+    ].map((r) => JSON.stringify(r)).join("\n");
+    const track = beliefTrack(joinRun(trace, log));
+    expect(track.revealed).toEqual([
+      { stepIndex: 1, step: 1, object: "red_cube", kind: "left_tray", seenAt: 0, deltaMm: expect.closeTo(64.3, 0), by: "verifier",
+        before: inTray.objects[0] },
+    ]);
+    expect(track.onsets).toEqual([]);
+    expect(describeReveal(track.revealed[0])).toBe(
+      "The verifier's read at step 1 showed red_cube had left the tray since the agent last saw it (step 0).");
   });
 });

@@ -48,12 +48,20 @@ export interface Divergence {
   deltaMm: number | null;
 }
 
+/** A change a model's read exposed; `before` is what the agent believed until that read. */
+export type Revealed = Divergence & { by: BeliefSource; before: SceneObject };
+
 export interface BeliefTrack {
   steps: BeliefStep[];
   /** Where a divergence begins: the object agreed with the belief at the previous step (or this is step 0). */
   onsets: Divergence[];
   /** Divergences still open at the step the eval check scored (the last step when nothing was marked). */
   atScored: Divergence[];
+  /**
+   * Changes a pure read (get_scene) revealed to a model: the belief just before the read disagreed with the
+   * truth it returned. A verifier catching a delayed slip shows up here (and so is not a divergence).
+   */
+  revealed: Revealed[];
 }
 
 /** Which model, if any, read each step's observation (indexed like Run.steps). */
@@ -94,8 +102,21 @@ export function beliefTrack(run: Run): BeliefTrack {
   const onsets: Divergence[] = [];
   const prevDiverged = new Set<string>();
 
+  const revealed: BeliefTrack["revealed"] = [];
+
   run.steps.forEach((s, i) => {
     const obs = seen[i] ? observedScene(s.observation) : null;
+    if (obs && s.tool === "get_scene") {
+      for (const o of obs.objects) {
+        const b = belief.get(o.name);
+        if (!b) continue;
+        const d = distanceM(b.obj.position, o.position);
+        if (b.obj.in_tray !== o.in_tray || d > BELIEF_TOL_M) {
+          const kind: DivergenceKind = b.obj.in_tray && !o.in_tray ? "left_tray" : !b.obj.in_tray && o.in_tray ? "entered_tray" : "moved";
+          revealed.push({ stepIndex: i, step: s.step, object: o.name, kind, seenAt: b.at, deltaMm: d * 1000, by: seen[i]!, before: b.obj });
+        }
+      }
+    }
     if (obs) {
       for (const o of obs.objects) belief.set(o.name, { obj: o, at: s.step });
       const h = obs.gripper.holding;
@@ -151,7 +172,7 @@ export function beliefTrack(run: Run): BeliefTrack {
       atScored.push(onset ?? { stepIndex: scoredIndex, step: open.step, object: o.name, kind: kindOf(o), seenAt: o.seenAt, deltaMm: o.deltaMm });
     }
   }
-  return { steps, onsets, atScored };
+  return { steps, onsets, atScored, revealed };
 }
 
 /** One sentence for a divergence, e.g. for the "why it failed" callout. */
@@ -172,4 +193,13 @@ export function describeDivergence(d: Divergence): string {
     case "picked_up":
       return `The gripper holds ${d.object} at step ${d.step}, but the agent believes it is empty.`;
   }
+}
+
+/** One sentence for a change a read revealed, e.g. "the verifier's read at step 5 showed red_cube had left the tray". */
+export function describeReveal(d: Revealed): string {
+  const what =
+    d.kind === "left_tray" ? `${d.object} had left the tray` :
+    d.kind === "entered_tray" ? `${d.object} had landed in the tray` :
+    `${d.object} had moved ${((d.deltaMm ?? 0) / 10).toFixed(1)} cm`;
+  return `The ${d.by}'s read at step ${d.step} showed ${what} since the agent last saw it (step ${d.seenAt}).`;
 }
