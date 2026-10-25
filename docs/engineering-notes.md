@@ -190,6 +190,24 @@ sim worker 每个 episode 一个进程，环境通过 MCP 对外，外部 agent 
 - **面试点**：先测量机制再规划，三个探针就发现了两个现有系统里的隐性 bug：IK 误差被悄悄接受，以及失败原因报错。
 - **证据**：`docs/scenarios-plan.md` 的测量表；`scripts/probe_obstacle.py`、`scripts/probe_cloth.py`。
 
+### 18. Web 重新设计：讲清楚"哪个 harness 更可靠"和"这一集为什么失败"，以及 3D 回放
+
+- **动机**：M2 的页面是数字表格，能用但讲不出故事。面试时要在一分钟内说明两件事：在注入失败下哪种 harness 设计更可靠（统计上站得住），以及某一集具体为什么失败。另外，第 16 条发现逐步对比看不出 delayed slip，需要把"agent 当时以为的世界"画出来。
+- **设计**：
+  - **实验页**：大号成功率 + Wilson 95% 区间；结果格子（task × seed × repeat，一格一集，点击进回放；同一个 seed 的 repeat 挨在一起，因为它们共用场景和 slip 的随机种子，"失败跟着 seed 走"一眼可见）；pass^k 曲线，旁边画一条 p^k 参考线（假设每次试验独立时的期望）；每个 task 一行的 forest plot。
+  - **项目页**：所有实验在同一条 0–100% 轴上画点和区间，勾两个进入对比。**对比页**：面积按配对数量画的 2×2 马赛克，只有"只有一边成功"的两格上色，因为 McNemar 只用这两格；给出 p 值、配对差和结论，再按 task 画哑铃图。
+  - **回放页**：有位姿数据时主视图是 3D（SO-101 用 MuJoCo 编译后的网格，指尖轨迹、方块轨迹、agent 认知的"幽灵方块"、三种相机预设），没有时退回俯视 2D。一个播放时钟同时驱动 3D、时间轴和步骤列表；时间轴每一段的宽度按这次调用的时长分配。
+  - **视觉**：石墨灰中性色加一个青色强调色，亮暗两套变量；成功 / 失败 / 出错三种状态色用色盲模拟检查过（deutan 下两两 ΔE ≥ 9），并且总带图形或文字，不只靠颜色。图表手写 SVG / HTML，没有引图表库。
+- **技术难点**：
+  - **认知延续（belief carry-forward）**：agent 的认知 = 它最后一次真正读到的观测，一直延续到下一次读取，每一步都和当时的真值比。关键是"谁读到了"：executor 的工具调用算；harness 的 get_scene 只有在结果交给 planner 或 verifier 时才算（在 trace 里看它后面、下一次机器人调用之前，有没有 plan / verify 事件）；最后那次给评分用的 get_scene 不算，这正是 delayed slip 暴露出来的地方。在真实 bare 失败集上，第 5 步同一步对比显示 0 处差异，而认知对比显示 red_cube 已离开托盘、距 agent 以为的位置 6.4 cm。反过来，verifier 读到场景时如果发现变化，记为"被读取揭示"（revealed）而不是分歧，这样成功恢复的集也能讲清楚：verify 模式在第 5 步抓到了 slip，executor 重新抓取。
+  - **容差**：延续下来的认知和真值比较时用 1 cm（方块 24 mm，放下后的沉降不到 5 mm），不能用逐步对比的 1 mm，否则每次放置都会误报。
+  - **3D 数据量**：episode log 里是 25 Hz 的位姿；在服务端解析、降到 12.5 Hz，并保证每一步的最后一帧一定保留，再作为 props 传给客户端（符合 BFF，浏览器不直接调 API）。模型几何是 public/ 下的静态文件。
+  - **步与步之间不能插值**：两次调用之间发生的变化（delayed slip 会让方块瞬间到托盘外）如果做插值，会被画成"滑出去"，这是编造出来的动作。所以每一步的最后一帧会一直保持到下一步，然后直接切换；0 时长的调用（get_scene）在播放时钟上加 0.45 s 停顿，让它能被看到。
+  - **指尖位置**：日志里只有刚体的位姿。用每一步场景里报告的 gripper 点反解出它在 gripper 坐标系里的固定偏移（各步平均），所有步复现误差都小于 3 mm，再用这个偏移画指尖轨迹。
+  - **60 fps**：每个刚体按材质合并成一个几何体（褶皱法线：曲面平滑，棱边锐利），每帧只改 group 的位姿；轨迹一次性建好，用 instanceCount 控制显示到当前帧；useFrame 里不分配新对象。drei 的 Html 标签在 React 19.3 下会被立即卸载，改成每帧投影到屏幕坐标、写 DOM 的 transform。
+  - **侧边栏怎么知道当前项目**：布局拿不到子路由的参数。用一个和页面路由一一对应的 parallel route（@sidebar），各自在服务端查出 project；React cache() 让侧边栏和页面共用同一次 API 调用。
+- **证据**：packages/web 下 vitest 从 39 个增加到 97 个（belief、poses、timeline、model、mosaic、outcomes、chart、metrics 等，用两份真实运行做 fixture：一份没有位姿的 bare delayed-slip 失败集，一份带位姿的 plan 集）；lint、类型检查、`next build` 通过；在开发库的真实数据上截图核对了 desktop / phone、亮 / 暗四种组合（3D 用 SwiftShader 渲染）。
+
 ## 面试可能问到的
 
 - **为什么不让 LLM 直接控制关节？** 见第 1 条。分层（System 2 规划 + System 1 执行）也是业界主流（Gemini Robotics-ER + VLA、π0.5、GR00T N1）。
