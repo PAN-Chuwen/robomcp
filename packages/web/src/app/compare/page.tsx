@@ -189,7 +189,7 @@ export default async function ComparePage({ searchParams }: PageProps<"/compare"
                 <span>Experiments</span>
                 <span className="pane-note">success rate · Wilson 95%</span>
               </h2>
-              <div className="grid grid-cols-[minmax(8rem,1fr)_minmax(10rem,1.6fr)_6.5rem] items-center gap-x-4 px-4 py-3">
+              <div className="grid grid-cols-[minmax(0,1fr)_minmax(6rem,1.4fr)_4rem] items-center gap-x-3 px-4 py-3 sm:grid-cols-[minmax(8rem,1fr)_minmax(10rem,1.6fr)_6.5rem] sm:gap-x-4">
                 <span className="eyebrow">Role</span>
                 <ForestAxis />
                 <span className="eyebrow text-right">Rate</span>
