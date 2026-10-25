@@ -13,7 +13,7 @@ import asyncio
 import json
 import time
 
-from robomcp.agent.harness import PROJECT_ROOT, Harness
+from robomcp.agent.harness import PRESETS, PROJECT_ROOT, Harness
 from robomcp.agent.tasks import TASKS
 
 
@@ -69,7 +69,7 @@ def main() -> None:
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run", help="run one task")
     r.add_argument("goal")
-    r.add_argument("--mode", default="plan", choices=["bare", "verify", "plan"])
+    r.add_argument("--mode", default="plan", choices=sorted(PRESETS))
     r.add_argument("--seed", type=int)
     r.add_argument("--record", help="save a GIF under out/")
     r.add_argument("--slip", type=float, default=0.0, help="probability of a silent placement failure")
