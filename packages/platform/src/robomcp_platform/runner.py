@@ -66,6 +66,41 @@ def resolve_task(task: dict[str, Any]):
     return builtin, task.get("goal") or builtin.goal
 
 
+def env_metrics(log: list[dict[str, Any]]) -> dict[str, Any]:
+    """Physical facts of an episode from its episode log: failure codes the tools returned, arm contacts,
+    the worst IK residual and joint lag, and how far the gripper travelled. Logs written before events and
+    poses existed give zeros."""
+    header, steps = log[0], [r for r in log[1:] if r.get("kind") == "step"]
+    failures: dict[str, int] = {}
+    for r in steps:
+        obs = r["observation"]
+        if isinstance(obs, dict) and obs.get("ok") is False:
+            code = obs.get("error") or ("gate_blocked" if obs.get("blocked") else "unknown")
+            failures[code] = failures.get(code, 0) + 1
+    contacts = [c for r in steps for c in r.get("events", {}).get("contacts", [])]
+    path, last, sim_s = 0.0, None, 0.0
+    bodies = header.get("pose_bodies", [])
+    if "gripper" in bodies:
+        i = 1 + 7 * bodies.index("gripper")
+        for frame in (f for r in steps for f in r.get("poses", [])):
+            p = frame[i : i + 3]
+            if last is not None:
+                path += sum((a - b) ** 2 for a, b in zip(p, last)) ** 0.5
+            last, sim_s = p, frame[0]
+    return {
+        "blocked_actions": failures.get("gate_blocked", 0),
+        "failures": failures,
+        "contact_steps": sum(c["steps"] for c in contacts),
+        "peak_contact_n": max((c["peak_n"] for c in contacts), default=0.0),
+        "contacts_with": sorted({c["other"] for c in contacts}),
+        "max_ik_residual_mm": max((r.get("events", {}).get("ik_residual_mm", 0.0) for r in steps), default=0.0),
+        "max_tracking_error_rad": max((r.get("events", {}).get("tracking_error_rad", 0.0) for r in steps),
+                                      default=0.0),
+        "gripper_path_m": round(path, 3),
+        "sim_seconds": sim_s,
+    }
+
+
 class HarnessRunner:
     """Runs one episode with the robomcp agent harness (src/robomcp/agent) and scores it from ground truth.
 
@@ -108,9 +143,7 @@ class HarnessRunner:
         metrics = {
             "tool_calls": res.tool_calls, "verifier_rounds": res.verifier_rounds, "model_calls": u.calls,
             "prompt_tokens": u.prompt, "cache_hit_tokens": u.cache_hit, "seconds": res.seconds,
-            "blocked_actions": sum(1 for r in log[1:] if isinstance(r["observation"], dict)
-                                   and r["observation"].get("blocked")),
-            "model": harness.llm.model, "fingerprint": log[0].get("fingerprint"),
+            **env_metrics(log), "model": harness.llm.model, "fingerprint": log[0].get("fingerprint"),
         }
         return EpisodeResult(success=task.check(res.truth_before, res.truth_after), metrics=metrics,
                              trace_uri=trace_uri, episode_log_uri=log_uri)

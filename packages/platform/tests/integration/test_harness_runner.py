@@ -47,6 +47,15 @@ def test_counts_blocked_actions(tmp_path):
     calls = [("move_to", {"x": 0.2, "y": 0.0, "z": -0.05}), *PUT_RED_IN_TRAY]
     result = _runner(tmp_path, calls).run(_spec({"key": "red"}))
     assert result.metrics["blocked_actions"] == 1 and result.success is True
+    assert result.metrics["failures"] == {"gate_blocked": 1}
+
+
+def test_physical_metrics_come_from_the_episode_log(tmp_path):
+    m = _runner(tmp_path).run(_spec({"key": "red"})).metrics
+    assert m["failures"] == {}
+    assert "tray" in m["contacts_with"] and m["contact_steps"] > 0  # the jaw rubs the tray wall on release
+    assert 0 < m["max_ik_residual_mm"] <= 4.0 and m["max_tracking_error_rad"] < 0.02
+    assert 0.2 < m["gripper_path_m"] < 3.0 and m["sim_seconds"] > 3
 
 
 def test_unknown_check_is_rejected():
