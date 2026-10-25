@@ -1,4 +1,4 @@
-// Geometry of the small interval bar: a [0, 1] track, the Wilson 95% interval as a band, the point estimate
+// Geometry of an interval mark (forest plots): a [0, 1] track, the Wilson 95% interval as a band, the point estimate
 // as a tick. Kept pure so it can be tested without rendering.
 
 export interface IntervalGeometry {

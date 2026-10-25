@@ -2,12 +2,12 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { ticks01 } from "@/lib/chart";
 import { pct } from "@/lib/format";
+import { intervalGeometry } from "@/lib/interval";
 
 // A forest plot drawn in HTML: every row shares one 0–100% axis, the Wilson 95% interval is a whisker and the
 // success rate a dot. Percent positioning keeps it crisp at any width without a resize observer.
 
 const TICKS = ticks01(0.25);
-const clamp = (v: number) => Math.min(Math.max(v, 0), 1) * 100;
 
 /** Gridlines of the shared axis, behind a row's mark. */
 function Grid() {
@@ -44,6 +44,7 @@ export function ForestMark({ rate, lo, hi, tone = "accent", height = 28 }: {
   height?: number;
 }) {
   const colour = tone === "accent" ? "bg-accent" : "bg-fg-2";
+  const g = intervalGeometry(lo, hi, rate, 100, 0.4); // in percent of the track
   const label = rate === null ? "nothing scored yet" : `${pct(rate)}, Wilson 95% CI ${pct(lo)}–${pct(hi)}`;
   return (
     <div className="relative w-full" style={{ height }} role="img" aria-label={label} title={label}>
@@ -53,13 +54,13 @@ export function ForestMark({ rate, lo, hi, tone = "accent", height = 28 }: {
       ) : (
         <>
           <span className={`absolute top-1/2 h-[2px] -translate-y-1/2 rounded-full ${colour} opacity-45`}
-            style={{ left: `${clamp(lo)}%`, width: `${Math.max(clamp(hi) - clamp(lo), 0.4)}%` }} />
+            style={{ left: `${g.bandX}%`, width: `${g.bandWidth}%` }} />
           <span className={`absolute top-1/2 h-2.5 w-[2px] -translate-y-1/2 rounded-full ${colour} opacity-45`}
-            style={{ left: `calc(${clamp(lo)}% - 1px)` }} />
+            style={{ left: `calc(${g.bandX}% - 1px)` }} />
           <span className={`absolute top-1/2 h-2.5 w-[2px] -translate-y-1/2 rounded-full ${colour} opacity-45`}
-            style={{ left: `calc(${clamp(hi)}% - 1px)` }} />
+            style={{ left: `calc(${g.bandX + g.bandWidth}% - 1px)` }} />
           <span className={`absolute top-1/2 size-[11px] -translate-x-1/2 -translate-y-1/2 rounded-full ${colour} ring-2 ring-panel`}
-            style={{ left: `${clamp(rate)}%` }} />
+            style={{ left: `${g.pointX}%` }} />
         </>
       )}
     </div>
