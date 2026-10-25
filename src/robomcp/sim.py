@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import logging
 import os
 import random
 import time
@@ -16,6 +17,11 @@ import numpy as np
 from PIL import Image
 
 from robomcp.perception import Perception, make_perception
+
+# MuJoCo's default warning handler appends to MUJOCO_LOG.TXT in the working directory, and depth rendering warns
+# on every frame here (ARB_clip_control unavailable). Run from the repo, that file kept changing and made
+# `next dev` recompile and reload the open page thousands of times. Route warnings to logging instead.
+mujoco.set_mju_user_warning(lambda msg: logging.getLogger("robomcp.mujoco").debug(msg))
 
 MODEL_DIR = Path(__file__).parent / "model"
 ARM_JOINTS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll"]
