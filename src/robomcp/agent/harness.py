@@ -91,9 +91,12 @@ LIVE_DIR = PROJECT_ROOT / "out" / "live"
 
 def _server_params(episode_log: Path, live: bool, slip: float = 0.0,
                    slip_mode: str = "immediate", perception: dict | None = None,
-                   scene: str = "tabletop") -> StdioServerParameters:
+                   scene: str = "tabletop", scenario: dict | None = None) -> StdioServerParameters:
     env = dict(os.environ)
     env["ROBOMCP_SCENE"] = scene
+    scenario = scenario or {}
+    env["ROBOMCP_SETUP"] = json.dumps(scenario.get("setup", {}))
+    env["ROBOMCP_COWORKER_AFTER"] = str(scenario.get("coworker_after", 0))
     perception = perception or {}
     env["ROBOMCP_PERCEPTION"] = perception.get("mode", "oracle")
     env["ROBOMCP_DEPTH_NOISE_M"] = str(perception.get("depth_noise_m", 0.0))
@@ -140,7 +143,7 @@ class Harness:
     def __init__(self, mode: str = "plan", max_turns: int = 20, max_verify: int = 2, verbose: bool = True,
                  on_event=None, live: bool = False, slip: float = 0.0, slip_mode: str = "immediate",
                  llm: LLM | None = None, trace_dir: Path = TRACE_DIR, perception: dict | None = None,
-                 scene: str = "tabletop", config: dict | None = None):
+                 scene: str = "tabletop", config: dict | None = None, scenario: dict | None = None):
         self.config = harness_config({"mode": mode, **(config or {})})
         self.mode = mode if self.config == PRESETS.get(mode) else "custom"
         self.max_turns, self.max_verify, self.verbose = max_turns, max_verify, verbose
@@ -149,6 +152,7 @@ class Harness:
         self.slip_mode = slip_mode  # "immediate" (visible in the tool result) or "delayed" (tool result is stale)
         self.perception = perception  # perception mode and sensor error for the server (robomcp.perception)
         self.scene = scene  # robomcp.sim.SCENES
+        self.scenario = scenario or {}  # the task's environment scenario (robomcp.agent.tasks.Task.scenario)
         self.llm = llm or LLM()  # injectable: the platform worker and tests pass their own client
         self.trace_dir = trace_dir
 
@@ -256,7 +260,7 @@ class Harness:
                   slip_mode=self.slip_mode, perception=self.perception, scene=self.scene, trace_version=TRACE_VERSION, episode_log=Path(res.episode_log).name,
                   mujoco=mujoco.__version__, model=self.llm.model)
         async with Client(_server_params(Path(res.episode_log), self.live, self.slip, self.slip_mode,
-                                         self.perception, self.scene)) as robot:
+                                         self.perception, self.scene, self.scenario)) as robot:
             tools = mcp_to_openai_tools((await robot.list_tools()).tools, HIDDEN_TOOLS)
             await self._call(robot, res, "reset_scene", {"seed": seed} if seed is not None else {})
             if record:
