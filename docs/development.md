@@ -15,6 +15,12 @@ Active work only; direction and order in `docs/roadmap.md` (details: `scenarios-
 - [ ] Detection uncertainty in observations (visible fraction is there; no positional uncertainty yet)
 - [ ] Kitting: place_in_tray picks slots by clearance only; it ignores item heights (a 5 cm can next to a cube)
 - [ ] Kitting: the soap sometimes reads as already in the tote under colour perception (1 of 8 seeds); find out why
+- [ ] place(): the held-object offset correction can produce an absurd target (578 mm away) when the grip is odd;
+      bound the offset (a held item is within ~3 cm of the tip) or skip the correction
+- [ ] Kitting is too easy for gemini-flash in bare mode (15/15): harder variants (sensor error, more items than the
+      tote holds, tighter turn budget, more seeds) so the harness axes separate
+- [ ] Verifier trusts the executor's prose: it passed an order whose infeasible part was explained but never
+      reported; give the verifier the report_infeasible status (and failure codes) as facts
 
 ## M1: platform skeleton
 
