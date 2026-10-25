@@ -1,8 +1,8 @@
 import { linear, passKSeries } from "@/lib/chart";
 import { pct } from "@/lib/format";
 
-const W = 320, H = 168;
-const M = { top: 14, right: 44, bottom: 26, left: 34 };
+const W = 440, H = 200;
+const M = { top: 22, right: 48, bottom: 26, left: 38 };
 
 /**
  * pass^k for k = 1..repeats: the probability that all k repeats of a (task, seed) succeed. The dashed line is
