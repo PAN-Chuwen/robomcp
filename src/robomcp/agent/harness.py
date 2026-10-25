@@ -74,7 +74,6 @@ RECOVERY_HINTS = {
     "unreachable": "目标超出机械臂的可达范围，重试没有用：report_infeasible 并说明是哪个物体。",
     "not_detected": "相机没看到这个物体：先 get_scene（会把机械臂移出视野）再确认；仍然没有就 report_infeasible。",
     "unknown_object": "场景里没有这个物体，不要猜别的名字：report_infeasible 并说明。",
-    "already_in_tray": "这个物体已经在箱子里了，跳过它。",
     "tray_full": "箱子满了：report_infeasible。",
     "gate_blocked": "安全闸拦下了这个坐标：换一个在工作空间内的目标。",
 }

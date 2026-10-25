@@ -150,7 +150,7 @@ async def look(camera: str = "overview") -> Image:
 @server.tool()
 @recorded
 async def pick(object_name: str) -> dict:
-    """Grasp an object from the table with a top-down grasp and lift it. Fails if already holding something."""
+    """Grasp an object (on the table or in the tray) with a top-down grasp and lift it. Fails if already holding something."""
     return _run(sim.pick, object_name)
 
 

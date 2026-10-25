@@ -22,6 +22,10 @@ ARM_JOINTS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wris
 GRIPPER_OPEN = 1.2
 GRIPPER_CLOSED = -0.17
 GRIPPER_RELEASE = 0.3  # partial opening used to let go of a placed object
+# Jaw opening is close to linear in the joint: 4 mm at GRIPPER_CLOSED, 39 mm at 0.3, 100 mm at 1.2
+# (scripts/probe_gripper.py). Pre-grasp opening = object width + this margin: fully open, the jaws hit the
+# walls of the tote (6/6 picks out of the tote blocked) and neighbouring items.
+GRASP_MARGIN_M = 0.016
 # Closing on a 24 mm cube stalls the jaw near +0.08 rad; on nothing it reaches GRIPPER_CLOSED (scripts/probe_gripper.py).
 GRIPPER_HOLDING_MIN = GRIPPER_CLOSED + 0.1
 HOME_Q = np.array([0.0, -1.2, 1.1, 1.3, 0.0])
@@ -56,7 +60,7 @@ class ObjectState:
 class SkillError(RuntimeError):
     """A skill could not be executed. `code` names the cause for harnesses and evals:
 
-    unknown_object, not_detected, already_in_tray, already_holding, not_holding, grasp_missed,
+    unknown_object, not_detected, already_holding, not_holding, grasp_missed,
     tray_full, unreachable (no IK solution within IK_MAX_RESIDUAL_M), blocked (the arm stalled).
     """
 
@@ -169,6 +173,14 @@ class TabletopSim:
         in_tray = bool(inside and p[2] < self.tray_floor_z + resting_z + 0.02)
         x, y, z = (round(float(v), 4) for v in p)
         return ObjectState(name, (x, y, z), in_tray, bool(p[2] > resting_z + 0.018 and not in_tray))
+
+    def pre_grasp_opening(self, name: str) -> float:
+        """Gripper joint angle that opens the jaws to the object's widest horizontal extent plus a margin."""
+        g = int(np.flatnonzero(self.model.geom_bodyid == self.model.body(name).id)[0])
+        size, kind = self.model.geom_size[g], int(self.model.geom_type[g])
+        width = 2 * float(max(size[0], size[1]) if kind == mujoco.mjtGeom.mjGEOM_BOX.value else size[0])
+        q = GRIPPER_CLOSED + (width + GRASP_MARGIN_M - 0.004) / 0.096 * (GRIPPER_OPEN - GRIPPER_CLOSED)
+        return float(np.clip(q, GRIPPER_RELEASE, GRIPPER_OPEN))
 
     def half_height(self, name: str) -> float:
         """Resting height of an object's centre above its support, from its geometry (box, cylinder, sphere)."""
@@ -398,13 +410,11 @@ class TabletopSim:
 
     def pick(self, name: str) -> bool:
         state = self.perceived_state(name)
-        if state.in_tray:
-            raise SkillError(f"{name} is already in the tray", "already_in_tray")
         if self.gripper_holding():
             raise SkillError("gripper is already holding an object; place it first", "already_holding")
         x, y, z = state.position
         self._touch_ok = name
-        self.set_gripper(True)
+        self.set_gripper(True, opening=self.pre_grasp_opening(name))
         self.move_to(x, y, z + APPROACH_HEIGHT)
         self.move_to(x, y, z + 0.002, duration=0.8)
         self.set_gripper(False)
