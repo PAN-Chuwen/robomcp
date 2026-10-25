@@ -65,3 +65,24 @@ def test_the_soap_cannot_be_picked(kitting):
     _call("get_scene")
     out = _call("pick", object_name="yellow_soap")
     assert not out["ok"] and out["error"] in ("grasp_missed", "blocked")
+
+
+def test_setup_puts_the_wrong_item_in_the_tote_at_reset(kitting):
+    kitting.setup = {"in_tray": ["blue_cube"]}
+    _call("reset_scene", seed=2)
+    assert {o["name"] for o in kitting.truth()["objects"] if o["in_tray"]} == {"blue_cube"}
+    seen = {o["name"]: o["in_tray"] for o in _call("get_scene")["objects"]}
+    assert seen["blue_cube"] is True  # the camera sees it in the tote too
+
+
+def test_the_coworker_takes_the_first_packed_item_out_after_the_nth_placement(kitting):
+    kitting.coworker_after = 2
+    _call("reset_scene", seed=1)
+    _call("get_scene")
+    for item in ("red_cube", "green_cube"):
+        _call("pick", object_name=item)
+        assert _call("place_in_tray")["ok"]  # the placement itself succeeds and the result shows it packed
+    kitting.take_events()
+    after = _call("get_scene")  # the co-worker acts before the next call
+    assert {o["name"] for o in after["objects"] if o["in_tray"]} == {"green_cube"}
+    assert kitting.take_events()["coworker_moved"] == "red_cube"

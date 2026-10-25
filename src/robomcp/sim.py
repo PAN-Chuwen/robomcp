@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import random
 import time
@@ -101,6 +102,13 @@ class TabletopSim:
         # "delayed": it rolls off after the skill has returned, so the returned scene is stale.
         self.slip_mode = os.environ.get("ROBOMCP_SLIP_MODE", "immediate")
         self._pending_bounce: str | None = None
+        # Scenario (per task): items already in the tray at reset (`setup.in_tray`), and a co-worker who takes
+        # the first packed item back out of the tray after the n-th placement (0 = nobody). Unlike slip this is
+        # an explicit, labelled disturbance: people do take things out of totes.
+        self.setup: dict = json.loads(os.environ.get("ROBOMCP_SETUP") or "{}")
+        self.coworker_after = int(os.environ.get("ROBOMCP_COWORKER_AFTER", "0") or 0)
+        self._packed: list[str] = []
+        self._pending_coworker: str | None = None
         extrinsic = os.environ.get("ROBOMCP_EXTRINSIC")
         self.perception: Perception = make_perception(
             os.environ.get("ROBOMCP_PERCEPTION", "oracle"), float(os.environ.get("ROBOMCP_DEPTH_NOISE_M", "0") or 0),
@@ -128,6 +136,7 @@ class TabletopSim:
         """Layout: object → (x, y) or (x, y, yaw); unlisted objects keep their model positions."""
         self._rng = random.Random(seed)
         self._pending_bounce = None
+        self._packed, self._pending_coworker = [], None
         self._touch_ok = None
         self._seen.clear()
         self.perception.reset(seed)
@@ -141,6 +150,12 @@ class TabletopSim:
             x, y, yaw = (*pose, 0.0)[:3]
             adr = self.model.joint(self.model.body(name).jntadr[0]).qposadr[0]
             self.data.qpos[adr : adr + 7] = [x, y, self.half_height(name), np.cos(yaw / 2), 0, 0, np.sin(yaw / 2)]
+        for i, name in enumerate(self.setup.get("in_tray", [])):
+            tray = self.model.body(TRAY_NAME).pos
+            fx, fy = TRAY_SLOTS[i % len(TRAY_SLOTS)]
+            adr = self.model.joint(self.model.body(name).jntadr[0]).qposadr[0]
+            self.data.qpos[adr : adr + 7] = [tray[0] + fx * self.tray_half, tray[1] + fy * self.tray_half,
+                                              self.tray_floor_z + self.half_height(name), 1, 0, 0, 0]
         mujoco.mj_forward(self.model, self.data)
         self.frames.clear()
         if self._pose_frames is not None:
@@ -431,10 +446,15 @@ class TabletopSim:
                 self._bounce_out(held)
 
     def settle_pending(self) -> None:
-        """Apply a delayed silent failure before the next observation or action."""
+        """Apply a delayed silent failure or the co-worker's move before the next observation or action."""
         if self._pending_bounce:
             name, self._pending_bounce = self._pending_bounce, None
             self._bounce_out(name)
+        if self._pending_coworker:
+            name, self._pending_coworker = self._pending_coworker, None
+            if self.object_state(name).in_tray:
+                self._bounce_out(name)
+                self._events["coworker_moved"] = name
 
     def _bounce_out(self, name: str) -> None:
         """Silent failure: move the just-placed object off the tray; the caller is not told."""
@@ -444,7 +464,7 @@ class TabletopSim:
         y = tray[1] - 0.02
         while any(np.hypot(tray[0] + 0.07 - p[0], y - p[1]) < 0.03 for p in others):
             y -= 0.035
-        self.data.qpos[adr : adr + 7] = [tray[0] + 0.07, y, 0.012, 1, 0, 0, 0]
+        self.data.qpos[adr : adr + 7] = [tray[0] + 0.07, y, self.half_height(name), 1, 0, 0, 0]
         self.data.qvel[self.model.joint(self.model.body(name).jntadr[0]).dofadr[0] : ][:6] = 0
         mujoco.mj_forward(self.model, self.data)
         self._settle(60)
@@ -462,7 +482,12 @@ class TabletopSim:
         best = int(np.argmax(clearance))
         if clearance[best] < 0.03:
             raise SkillError("tray is full", "tray_full")
+        held = self.held_object()
         self.place(*slots[best], support_z=self.tray_floor_z)
+        if held and self.object_state(held).in_tray:
+            self._packed.append(held)
+            if self.coworker_after and len(self._packed) == self.coworker_after:
+                self._pending_coworker = self._packed[0]
 
     # ------------------------------------------------------------ pose track
 

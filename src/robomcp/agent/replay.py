@@ -131,6 +131,7 @@ async def replay(path: Path, render: bool = True) -> Replay:
     server.episode = None
     sim._live_dir = None  # never pace to wall-clock time or write live frames during a replay
     sim.slip, sim.slip_mode = float(episode.get("slip") or 0), episode.get("slip_mode", "immediate")
+    sim.setup, sim.coworker_after = episode.get("setup") or {}, int(episode.get("coworker_after") or 0)
     cfg = episode.get("perception_config") or {"mode": episode.get("perception", "oracle")}
     sim.perception = make_perception(cfg["mode"], cfg.get("depth_noise_m", 0.0),
                                      tuple(cfg.get("extrinsic", (0.0, 0.0, 0.0, 0.0))))  # type: ignore[arg-type]
