@@ -745,6 +745,45 @@ sim worker 每个 episode 一个进程，环境通过 MCP 对外，外部 agent 
   - 离线复现：clutter_order seeds 4、5 失败 → 成功，seed 9 仍失败（环境）；kitting-hard fix_tote seed 2 仍然成功；56 个测试全过。
   - 全新 seed 的比较结果见下一条。
 
+### 39. 全新 seed 上的公平比较：world_model 在 clutter 上显著好于 verify，在 kitting-hard 上打平
+
+- **我的问题**："推进继续"
+- **一开始的方案**：第 38 条决定冻结代码（`e58b7d3`），只在从来没跑过的 seed 上比一次，结果按这一轮算：clutter seeds 11–20（4 个任务 × 10）、kitting-hard seeds 9–12（5 个任务 × 4），每组跑 world_model、world_model_llm、hierarchical、verify，一共 240 集，Gemini Flash，两个 worker。
+- **遇到的问题**：
+  - clutter 上 verify 只有 27/40，差距几乎全部来自 hidden_plain（0/10）：目标被杯子盖住、任务又没提示"可能被盖住"时，verify 看不到方块就上报做不到。去掉 hidden_plain，verify 是 27/30，world_model 是 29/30，差别不大。所以 clutter 上的显著性主要说明的是"会不会去找被盖住的东西"，不是执行更稳。
+  - 剩下的失败大多集中在同一个 seed 上，几个 harness 一起失败：
+    - hidden / hidden_plain seed 18：world_model 和 hierarchical 都失败。world_model 那两集都是 4 次 blocked，接触对象是 purple_box，说明随机摆放的盒子挡在杯子旁边；
+    - clutter_order seed 11：verify、hierarchical、world_model_llm 都失败；
+    - kitting-hard pack_everything seed 9：world_model、world_model_llm、verify 都失败。
+    这些更像场景问题（生成器没有可达性 / 间距检查，development.md 里的待办），不是哪个 harness 的问题。按约定没有再修。
+- **考虑过的方案**：
+  - 把 seed 18 / 11 当"环境坏 seed"剔掉再算：会让数字更好看，但这正是在看过结果以后改测试集，没做。
+  - 把 hidden_plain 单独列出来，和其他任务分开报：做了，README 里写明。
+- **最后的方案**：代码不变（`e58b7d3`）；结果写进 README 的第 5 节。配对检验用平台的 `/v1/experiments/compare`（按 task、seed、repeat 配对，精确 McNemar）。
+- **数据**：
+
+  clutter，seeds 11–20，40 集：
+
+  | Harness | 成功 | tokens / 集 | 和 verify 配对（只有 verify 成功 : 只有它成功） |
+  |---|---|---|---|
+  | world_model | 38/40 | 0.45k | 1 : 12，p = 0.003 |
+  | world_model_llm | 37/40 | 2.6k | 2 : 12，p = 0.013 |
+  | hierarchical | 37/40 | 48k | 1 : 11，p = 0.006 |
+  | verify | 27/40 | 94k | — |
+
+  kitting-hard，seeds 9–12，20 集：
+
+  | Harness | 成功 | tokens / 集 | 和 verify 配对 |
+  |---|---|---|---|
+  | world_model | 18/20 | 0.29k | 1 : 1，p = 1 |
+  | world_model_llm | 18/20 | 2.5k | 0 : 0，p = 1 |
+  | verify | 18/20 | 149k | — |
+  | hierarchical | 17/20 | 72k | 3 : 2，p = 1 |
+
+  - 和第 38 条的留出 seed 一致：kitting-hard 上 world_model 和 verify 没有显著差别，但 token 少两到三个数量级（0.29k vs 149k，约 500 倍）。
+  - world_model 是看过 clutter 之后才设计的（第 36–38 条），所以 clutter 上的优势要打折扣；kitting-hard 是在 world_model 之前就有的任务，那边的"打平 + 便宜 500 倍"更有说服力。
+  - 一个模型、小样本、合成场景：这是方向，不是基准。
+
 ## 面试可能问到的
 
 - **为什么不让 LLM 直接控制关节？** 见第 1 条。分层（System 2 规划 + System 1 执行）也是业界主流（Gemini Robotics-ER + VLA、π0.5、GR00T N1）。
