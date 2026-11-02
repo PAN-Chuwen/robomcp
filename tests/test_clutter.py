@@ -81,3 +81,14 @@ def test_retrying_past_the_box_knocks_it_over_or_stays_blocked(clutter):
             _call("place_in_tray")
             break
     assert not TASK["unblock"].check(before, clutter.truth())
+
+
+def test_a_stalled_pick_backs_off_and_leaves_the_box_standing(clutter):
+    # Moving on from where the jaw stopped swept it sideways through the box: 7 / 10 knocked over before back-off.
+    clutter.setup = TASK["unblock"].scenario["setup"]
+    for seed in (1, 3, 4):
+        _call("reset_scene", seed=seed)
+        _call("get_scene")
+        assert _call("pick", object_name="red_cube")["error"] == "blocked"
+        _call("get_scene")  # the arm moves to its look pose
+        assert clutter.object_state("purple_box").position[2] > 0.03
