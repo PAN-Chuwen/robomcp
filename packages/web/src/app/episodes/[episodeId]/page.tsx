@@ -7,6 +7,7 @@ import { StatusBadge } from "@/components/StatusBadge";
 import { getEpisode, getExperiment, getProject, getProjectExperiments, getVersions } from "@/lib/api/queries";
 import { api, getArtifact } from "@/lib/api/server";
 import { beliefTrack, describeDivergence, describeReveal } from "@/lib/belief";
+import { type EndState, runEndState } from "@/lib/endstate";
 import { formatDate, formatMetric, shortId } from "@/lib/format";
 import { taskTitle } from "@/lib/labels";
 import { poseTrackFromLog } from "@/lib/poses";
@@ -106,6 +107,7 @@ export default async function EpisodePage({ params }: PageProps<"/episodes/[epis
           verifier={run.lastVerdict}
           verdictContradicts={verdictContradicts}
           final={run.done?.final ?? null}
+          end={runEndState(run)}
         />
 
         <dl className="grid grid-cols-3 gap-px overflow-hidden rounded-xl border border-line bg-line sm:grid-cols-6">
@@ -156,8 +158,9 @@ export default async function EpisodePage({ params }: PageProps<"/episodes/[epis
   );
 }
 
-function Verdict({ status, success, error, scoredStep, divergences, revealed, verifier, verdictContradicts, final }: {
+function Verdict({ status, success, error, scoredStep, divergences, revealed, verifier, verdictContradicts, final, end }: {
   revealed: { step: number; text: string }[];
+  end: EndState | null;
   status: string;
   success: boolean | null;
   error: string | null;
@@ -189,6 +192,13 @@ function Verdict({ status, success, error, scoredStep, divergences, revealed, ve
           </span>
         </h2>
       </div>
+      {!success && end && (
+        <p className="mt-2 text-sm text-fg-2">
+          <span className="font-medium text-fg">At the end:</span> in the tote {end.inTray.length ? end.inTray.join(", ") : "nothing"}
+          {end.knockedOver.length > 0 && <> · <span className="text-bad">knocked over {end.knockedOver.join(", ")}</span></>}
+          {" "}· {end.reported ? <>reported infeasible: “{end.reported}”</> : "nothing reported infeasible"}
+        </p>
+      )}
       {!success && divergences.length > 0 && (
         <div className="mt-2 flex flex-col gap-1">
           <p className="text-sm font-medium text-fg">Why: the agent&apos;s belief diverged from the truth</p>
