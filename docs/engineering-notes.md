@@ -625,6 +625,51 @@ sim worker 每个 episode 一个进程，环境通过 MCP 对外，外部 agent 
   - 回撤补丁（源码副本上测）：被挡以后再移动，盒子被碰倒 7/10 → 0/10；盲目重试从"推倒盒子"变成"一直 blocked、盒子立着（只被推动 1–7 mm）"；50 个测试全过。
   - 提醒：v2 的 hierarchical 是看过 v1 的失败以后才改的。复跑用同样的 seed 做配对比较，但这些改动是通用规则（看不见 ≠ 不存在、新信息就重新规划、不要原样重试），不是写死这几个任务的答案。
 
+### 35. 更复杂的 harness：world_model（显式世界模型 + 带检查的宏动作）
+
+- **我的问题**："can you design more complicated agent harness?"，以及"feels like the verify / bare are too basic"
+- **一开始的方案**：clutter 第一轮的数据先摆出来：verify（多一次校验器调用）是 11/20，和 closed_loop、dsh、orchestrator 的 9–10/20 差不多。更复杂的循环没有换来更高的可靠性，所以加角色、加 LLM 调用不是方向。看 trace，失败分三类：
+  - 看不见就当不存在（`hidden_plain` 各家 0–1/5）；
+  - `blocked` 以后原样重试（`unblock` 1–2/5）；
+  - 违反了约束却没有发现（盒子倒了，agent 还说完成）。
+- **遇到的问题**：
+  - 这三类都是"状态估计 + 前置条件"的问题：没人维护"订单要、但还没看到"的物体，没人推理被挡的原因，也没人持续检查约束。只在提示词里加规则，各个 harness 的模型还是会照样重试。
+  - bare 和 verify 留着做基线：没有下限，就说不清复杂 harness 的分数是设计带来的还是模型本身带来的。新 harness 必须在配对 seed 上显著胜过 verify 才算数。
+  - 冒烟测试时 upright 误报"罐子倒了"：解析器把"不要碰倒任何东西"展开成所有物体，而罐子在箱子里时，箱壁挡住一部分，相机估出的高度低了 12 mm。
+- **考虑过的方案**：
+  - 仿真副本里先试（Embodied Tree of Thoughts）：能预测 unblock，但预测不了 hidden（副本里没有看不见的东西），而且要改环境、加工具，留作下一步。
+  - 多个专职 agent（感知分析、规划、安全员、校验）：最贵，而 orchestrator 的数据已经说明，模型自己决定什么时候思考并不更可靠。
+  - world_model（类似 TAMP）：LLM 只做需要理解语言的判断，其余交给显式状态和代码。最后选了这个，并配一个"每一步都让 LLM 选"的对照版本，用来回答"代码里放多少、模型里放多少"。
+- **最后的方案**：
+  - `architectures.py` 的 `solve_world_model` 和 `Belief`：
+    - `ORDER_PROMPT` 把订单解析成 pack / keep_out / upright（1 次 LLM 调用）；看不见的订单物体照样写进 pack，作为"可能被藏起来"的假设。
+    - 宏动作：pack / clear / unpack / search / report。每个宏执行完都重新观测，由代码检查效果；失败以后也要重新观测，因为技能自带的场景是在机械臂还挡着相机时拍的。
+    - `next_by_rules`：
+      - 不该在箱子里的先拿出来；
+      - 看不见的物体先问 LLM 什么可能盖住它（每个物体问 1 次），再按顺序 search；
+      - `blocked` 以后，`NEAR_M` = 6 cm 以内最近的物体先 clear；
+      - 同一个物体失败 3 次就 report。
+    - `next_by_model`：同样的世界模型摘要和宏，每一步都由 LLM 选（`world_model_llm`）。
+    - `4b3ce64`；网页显示 order / action / hypothesis 事件：`e8d6380`。
+  - 环境的回撤（第 34 条的补丁）：`sim.py` 的 `_back_off`，卡住以后沿接近路径退回去；放置时有意的下降接触用 `retract=False`（`08e8400`）。
+  - upright 检查不管已经在箱子里的物体（`4f2da88`），hierarchical 的 `_missing` 也一起改了。注意：v2 的 hierarchical 实验是在这个修复之前排队的，它的 worker 用的还是旧检查。
+- **数据**：
+  - 离线测试（写死回复的模型，真实仿真）：
+    - hidden_plain：search cyan_cup → pack blue_cube，只用 2 次模型调用；
+    - unblock：pack 被 blocked → clear purple_box → pack 成功，盒子立着；
+    - pack_missing：没有东西能藏它 → report。
+    - robomcp 测试 51 → 56。
+  - 真实模型（gemini-flash-latest）跑 clutter_order seed 1（一个被挡、一个被盖）：
+
+    | 版本 | 结果 | 模型调用 | prompt tokens |
+    |---|---|---|---|
+    | world_model（规则） | 成功 | 2 | 512 |
+    | world_model_llm | 成功 | 8 | 3.5k |
+
+    同一个任务，v1 的 code 平均 6k tokens，dsh 99k。
+  - 回撤补丁：盒子被碰倒 7/10 → 0/10；51 个测试全过。
+  - v2 复跑进行中（hierarchical 目前 7/7，v1 是 1/20）。world_model 在 clutter 和 kitting-hard 上的完整结果，等 v2 跑完再补。
+
 ## 面试可能问到的
 
 - **为什么不让 LLM 直接控制关节？** 见第 1 条。分层（System 2 规划 + System 1 执行）也是业界主流（Gemini Robotics-ER + VLA、π0.5、GR00T N1）。
