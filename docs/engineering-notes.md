@@ -725,6 +725,26 @@ sim worker 每个 episode 一个进程，环境通过 MCP 对外，外部 agent 
   - 留出 seed 的结果见下一条。
   - 环境变化提醒：kitting-hard 的旧结果（第 26 条，verify 20/20）是在回撤修复之前跑的；这次 verify 在新环境上也是 20/20。
 
+### 38. 留出 seed：修一个 bug 引出一个回退，以及什么时候停手
+
+- **我的问题**："推进继续"
+- **一开始的方案**：world_model 修完 `put_down` 以后（`ed0087a`），在 kitting-hard seeds 1–8 和 clutter seeds 1–10 上重跑；kitting-hard 5–8、clutter 6–10 是没见过的 seed，verify 在 kitting-hard 5–8 上作对照。
+- **遇到的问题**：
+  - kitting-hard，没见过的 5–8：world_model 15/20，verify 17/20，配对 1:3，p = 0.63，没有显著差别。但 world_model 平均 0.3k tokens，verify 99k，差了约 300 倍。seeds 1–4：修复前 12/20，修复后 18/20。
+  - clutter：没见过的 6–10 是 17/20；但见过的 1–5 从 20/20 掉到 18/20，是修复带来的回退。原因是空地改成"离底座近的优先"以后，挪开的东西被放到工作区附近，又挡了别人（seed 5：盒子挪开以后后来被碰倒）。另外还有一个老 bug：选空地时把被挪物体自己的旧位置排除了，而盖子的旧位置下面正是还看不见的方块，所以杯子被放到离蓝色方块 3 cm 的地方，又挡住了它（seed 4）。
+  - 改成"离最近物体最远的空地优先、旧位置也算占用"以后，seeds 4、5 恢复成功；但半径限制又导致一次 `no_free_spot`，放宽以后才好。
+  - 剩下的失败：
+    - clutter_order seed 9：场景生成器把罐子放到了够不着的地方（unreachable），这是环境问题，生成器还没有可达性地图（development.md 里的待办）；
+    - hidden seed 7：杯子拿开以后连续 3 次 blocked，早期的脚本探针在这个 seed 上也要重试。
+- **考虑过的方案**：
+  - 接着修 seed 9 和 seed 7：这几轮每个修复都是在已经看过的 seed 上调的，再修下去就是在拟合测试集。
+  - 冻结代码（`e58b7d3`），在从来没用过的 seed 上做一次公平比较：clutter 11–20、kitting-hard 9–12，跑 world_model、world_model_llm、hierarchical 和 verify。最后选了这个，以这一轮的结果为准。
+- **最后的方案**：`architectures.py` 的 `free_spots`：按到最近已知物体的距离排序，旧位置也算占用；`put_down` 依次试前 3 块空地（`e58b7d3`）。
+- **数据**：
+  - 留出 seed 的数字见上面。
+  - 离线复现：clutter_order seeds 4、5 失败 → 成功，seed 9 仍失败（环境）；kitting-hard fix_tote seed 2 仍然成功；56 个测试全过。
+  - 全新 seed 的比较结果见下一条。
+
 ## 面试可能问到的
 
 - **为什么不让 LLM 直接控制关节？** 见第 1 条。分层（System 2 规划 + System 1 执行）也是业界主流（Gemini Robotics-ER + VLA、π0.5、GR00T N1）。
