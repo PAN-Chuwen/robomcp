@@ -93,6 +93,10 @@ const TASK_TITLES: Record<string, string> = {
   fix_tote: "Order: red + green; the tote already holds a wrong item",
   coworker: "Order: all three cubes; a co-worker unpacks one",
   fix_tote_coworker: "Order: can + blue; wrong item in the tote, co-worker unpacks",
+  unblock: "Order: red cube; a box someone owns stands in the way",
+  hidden: "Order: blue cube; it may be covered (it is, by the cup)",
+  hidden_plain: "Order: blue cube (hidden under the cup, no hint)",
+  clutter_order: "Order: red + blue + can; one blocked, one covered",
 };
 
 /**
