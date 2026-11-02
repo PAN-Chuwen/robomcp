@@ -579,6 +579,18 @@ sim worker 每个 episode 一个进程，环境通过 MCP 对外，外部 agent 
   - clutter 套件上 7 种 harness × 4 个任务 × 5 个 seed 的结果见下一条。
   - 测试：robomcp 39 → 48，web 158 → 160。
 
+### 33. 从 worktree 起网页，每个页面都是 500
+
+- **我的问题**："continue"（为了在网页上看 clutter 实验，把本地服务从 main 切到 worktree 上跑）
+- **一开始的方案**：用 `scripts/demo.sh` 从 worktree 启动 API 和 `next dev`。
+- **遇到的问题**：所有页面都返回 500，日志里一直报 `.next/dev/server/pages/_app/build-manifest.json` 不存在。删掉 `.next/dev` 再启动也一样。往上翻日志，第一条报错是 Turbopack 说找不到 `next/package.json`。根因是 worktree 里的 `packages/web/node_modules` 是指向主 checkout 的符号链接。Turbopack 只编译 workspace 根目录以内的文件，符号链接解析出去以后，`next` 就"不存在"了；后面的 manifest 报错只是连带出来的。之前从来没撞上，是因为演示一直从 main 起。
+- **考虑过的方案**：
+  - 在 `next.config.ts` 里把 `turbopack.root` 设到仓库外层：要提交只为本机服务的配置，而且会把编译范围扩大到别的 checkout。
+  - 在 worktree 里重新 `npm ci`：要下载，还要多占约 700 MB，而磁盘只剩 6.7 GB。
+  - 用 APFS 克隆（`cp -cR`）复制一份真的 `node_modules`：写时复制，几乎不占空间，最后选了这个。
+- **最后的方案**：把符号链接换成克隆（不在 git 里，没有提交），清掉 `.next/dev`，然后只重启 web。顺手修了俯视图里青色杯子显示成灰色（`9781cce`）。
+- **数据**：克隆前后磁盘剩余都是 6.7 GB（698 MB 的 `node_modules`）；首页、clutter 回合回放、`/model/clutter/scene.json`、clutter 任务集页都返回 200；截图里 3D 回放能看到倒下的紫色盒子和杯子。
+
 ## 面试可能问到的
 
 - **为什么不让 LLM 直接控制关节？** 见第 1 条。分层（System 2 规划 + System 1 执行）也是业界主流（Gemini Robotics-ER + VLA、π0.5、GR00T N1）。
