@@ -141,9 +141,12 @@ PLANNER_B = """你是装箱/桌面机械臂任务的规划者。根据任务和�
 只输出 JSON：
 {"infeasible": [{"item": "物体或要求", "reason": "为什么做不到"}],
  "subtasks": [{"goal": "一句话子任务，比如 把 red_cube 放进箱子",
-               "expect": {"in_tray": ["完成后必须在箱子里的物体"], "not_in_tray": ["完成后必须不在箱子里的物体"]}}]}
+               "expect": {"in_tray": ["完成后必须在箱子里的物体"], "not_in_tray": ["完成后必须不在箱子里的物体"],
+                          "upright": ["必须一直立着、不能被碰倒的物体"]}}]}
 规则：expect 是累积的（写到这一步为止所有应满足的条件）；物体名用场景里的名字；
-场景里没有的物体、要求自相矛盾的部分放进 infeasible；不确定能不能做到的，先放进 subtasks 试。"""
+场景是相机看到的：看不到的物体不一定不存在，可能被别的东西盖住或挡住。订单要的物体看不到时，如果场景里有东西可能盖住它
+（比如倒扣的杯子），先安排一个子任务把那个东西拿开再找；没有任何东西能藏住它、或者要求自相矛盾的，才放进 infeasible。
+订单说不能碰倒的东西写进 upright。不确定能不能做到的，先放进 subtasks 试。"""
 
 REFLECTOR_PROMPT = """你是机械臂任务的反思者。一个子任务没有达到预期条件。根据事实判断原因并选择下一步。
 只输出 JSON：{"cause": "perception|blocked|unreachable|grasp|moved_by_someone|wrong_plan|other",
@@ -154,8 +157,12 @@ SUB_EXECUTOR_NOTE = """
 你只负责当前这个子任务，做完就停下，用一句话说明结果。不要做其他子任务。"""
 
 
-def _missing(expect: dict, scene: dict | None) -> list[str]:
-    """Postconditions the observation does not satisfy."""
+UPRIGHT_DROP_M = 0.01  # observed centre this much below where it was first seen: knocked over (a 7 cm box: 4 cm)
+
+
+def _missing(expect: dict, scene: dict | None, first: dict | None = None) -> list[str]:
+    """Postconditions the observation does not satisfy. `upright` compares each object's observed height with the
+    first observation (`first`): perception does not report orientation, but a box on its side sits lower."""
     if scene is None:
         return ["scene read failed"]
     in_tray = {o["name"] for o in scene["objects"] if o["in_tray"]}
@@ -163,6 +170,10 @@ def _missing(expect: dict, scene: dict | None) -> list[str]:
     out = [f"{n} not in the tray" + (" (not visible to the camera)" if n not in visible else "")
            for n in expect.get("in_tray", []) if n not in in_tray]
     out += [f"{n} still in the tray" for n in expect.get("not_in_tray", []) if n in in_tray]
+    z0 = {o["name"]: o["position"][2] for o in (first or {}).get("objects", [])}
+    z = {o["name"]: o["position"][2] for o in scene["objects"]}
+    out += [f"{n} knocked over" for n in expect.get("upright", [])
+            if n in z and n in z0 and z[n] < z0[n] - UPRIGHT_DROP_M]
     return out
 
 
@@ -176,6 +187,7 @@ async def solve_hierarchical(h: Harness, robot, tools, goal: str, scene: str, re
         p = _parse(msg.content or "")
         return {"infeasible": p.get("infeasible") or [], "subtasks": p.get("subtasks") or []}
 
+    first = _scene_of(scene)
     p = plan(scene, [])
     res.planner = p
     h._log(res, "plan", plan=p)
@@ -194,7 +206,7 @@ async def solve_hierarchical(h: Harness, robot, tools, goal: str, scene: str, re
                          f"完成后应满足：{json.dumps(expect, ensure_ascii=False)}\n{advice}\n当前场景：{current}"}]
             await h._executor(robot, tools, messages, res, max_turns=8)
             after = await h._call(robot, res, "get_scene", {})
-            missing = _missing(expect, _scene_of(after))
+            missing = _missing(expect, _scene_of(after), first)
             h._log(res, "check", goal=sub.get("goal"), passed=not missing, missing=missing)
             if not missing:
                 done.append(str(sub.get("goal")))
@@ -224,7 +236,7 @@ async def solve_hierarchical(h: Harness, robot, tools, goal: str, scene: str, re
         # A subtask that passed can be undone later (a co-worker, a knock): the loop re-checks at the end.
     if final_expect:
         after = await h._call(robot, res, "get_scene", {})
-        missing = _missing(final_expect, _scene_of(after))
+        missing = _missing(final_expect, _scene_of(after), first)
         h._log(res, "check", goal="final check", passed=not missing, missing=missing)
         if missing:
             messages = [{"role": "system", "content": EXECUTOR_PROMPT + SUB_EXECUTOR_NOTE},

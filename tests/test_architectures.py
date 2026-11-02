@@ -126,3 +126,16 @@ def test_executor_model_is_carried_and_checked():
     assert "executor_model" not in harness_config({"mode": "bare"})
     with pytest.raises(ValueError):
         harness_config({"mode": "bare", "executor_model": 3})
+
+
+def test_upright_postcondition_catches_a_box_knocked_over():
+    from robomcp.agent.architectures import _missing
+
+    def scene(z):
+        return {"objects": [{"name": "purple_box", "position": [0.25, 0.0, z], "in_tray": False},
+                            {"name": "red_cube", "position": [0.12, 0.2, 0.016], "in_tray": True}]}
+
+    expect = {"in_tray": ["red_cube"], "upright": ["purple_box"]}
+    assert _missing(expect, scene(0.034), scene(0.035)) == []
+    assert _missing(expect, scene(-0.005), scene(0.035)) == ["purple_box knocked over"]  # on its side: 4 cm lower
+    assert _missing(expect, scene(-0.005)) == []  # no first observation, nothing to compare
