@@ -74,7 +74,8 @@ PRESETS = {
 MAX_REOBSERVE = 2
 RECOVERY_HINTS = {
     "grasp_missed": "夹爪合上时没夹到东西。先 get_scene 确认物体现在的位置再重试；同一个物体连续两次失败就 report_infeasible。",
-    "blocked": "机械臂被挡住了（碰到别的物体或箱壁）。先 get_scene 看看是什么挡住了；可以先处理别的物品，仍然不行就 report_infeasible。",
+    "blocked": "机械臂被挡住了（碰到别的物体或箱壁）。不要原样重试：再试会把挡路的东西撞倒。先 get_scene 看目标旁边是什么；"
+               "能拿起来的障碍物先 pick + place_at 挪到空地，再回来抓；挪不开就先处理别的物品，仍然不行就 report_infeasible。",
     "unreachable": "目标超出机械臂的可达范围，重试没有用：report_infeasible 并说明是哪个物体。",
     "not_detected": "相机没看到这个物体：先 get_scene（会把机械臂移出视野）再确认；仍然没有就 report_infeasible。",
     "unknown_object": "场景里没有这个物体，不要猜别的名字：report_infeasible 并说明。",
