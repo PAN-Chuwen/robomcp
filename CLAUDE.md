@@ -22,7 +22,7 @@ robomcp/
 │                                   #   obstacle contacts, cloth cost and pinch, camera depth estimation,
 │                                   #   grasp slip (friction / mass / speed), kitting failure rates, a box behind / a cup over an item
 ├── tests/
-│   ├── test_architectures.py       # code and dsh harnesses driven by a scripted model; executor_model config
+│   ├── test_architectures.py       # code, dsh, hierarchical and world_model driven by a scripted model
 │   ├── test_clutter.py             # a cup hides an item until lifted; a box behind an item must be moved first
 │   ├── test_kitting.py             # cluttered layouts, orders checked from truth, infeasible needs a report
 │   ├── test_perception.py          # camera estimates, hidden objects absent, seeded sensor error
@@ -48,7 +48,8 @@ robomcp/
         ├── architectures.py        # closed_loop (world state + code checks), hierarchical (subtasks with
         │                           #   postconditions, reflector), orchestrator (thinking tools: planner, verifier, VLM),
         │                           #   code (the model writes a program over the skills), dsh (DeepSeek Harness loop:
-        │                           #   goal rounds, todo, fresh-context delegate, compaction)
+        │                           #   goal rounds, todo, fresh-context delegate, compaction), world_model (parsed
+        │                           #   order, belief over unseen items, checked macros; code or LLM policy)
         ├── tasks.py                # eval tasks with scene-based success checks; each names its scene and
         │                           #   scenario (items pre-placed in the tote, a co-worker who unpacks one)
         ├── replay.py               # re-run an episode log on a fresh sim, compare each step, write viewer
@@ -168,7 +169,8 @@ API key: `DEEPSEEK_API_KEY` or `GEMINI_API_KEY` in `.env` (gitignored); on macOS
   (`SkillError` in `sim.py`: `grasp_missed`, `blocked`, `unreachable`, … plus `gate_blocked`).
 - Harness hides `look`, `start_recording`, `save_recording`, `reset_scene` from the model (`HIDDEN_TOOLS`).
 - Agent config (platform agent versions, `Harness(config=…)`): `mode` picks a preset (`bare` | `verify` | `plan` |
-  `closed_loop` | `hierarchical` | `orchestrator` | `code` | `dsh`; the last five set `harness`), and any axis overrides it: `planning` (`none` | `upfront`), `verification` (`none` | `end`), `reobserve` (bool: read the
+  `closed_loop` | `hierarchical` | `orchestrator` | `code` | `dsh` | `world_model` | `world_model_llm`; all but the first
+  three set `harness`), and any axis overrides it: `policy` (`code` | `llm`, world_model only), `planning` (`none` | `upfront`), `verification` (`none` | `end`), `reobserve` (bool: read the
   scene again before accepting "done"), `recovery` (`free` | `guided`: hint per failure code). See `harness.AXES`.
   `executor_model` (a model name) runs the executor loop on a second model; planner, verifier and reflector stay on
   the main one.
