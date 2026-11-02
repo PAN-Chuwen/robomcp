@@ -752,10 +752,10 @@ sim worker 每个 episode 一个进程，环境通过 MCP 对外，外部 agent 
 - **遇到的问题**：
   - clutter 上 verify 只有 27/40，差距几乎全部来自 hidden_plain（0/10）：目标被杯子盖住、任务又没提示"可能被盖住"时，verify 看不到方块就上报做不到。去掉 hidden_plain，verify 是 27/30，world_model 是 29/30，差别不大。所以 clutter 上的显著性主要说明的是"会不会去找被盖住的东西"，不是执行更稳。
   - 剩下的失败大多集中在同一个 seed 上，几个 harness 一起失败：
-    - hidden / hidden_plain seed 18：world_model 和 hierarchical 都失败。world_model 那两集都是 4 次 blocked，接触对象是 purple_box，说明随机摆放的盒子挡在杯子旁边；
+    - hidden / hidden_plain seed 18：world_model 和 hierarchical 都失败（verify 在 hidden seed 18 上成功了）。world_model 那两集都是 4 次 blocked，接触对象是 purple_box，说明随机摆放的盒子挡在杯子旁边；
     - clutter_order seed 11：verify、hierarchical、world_model_llm 都失败；
     - kitting-hard pack_everything seed 9：world_model、world_model_llm、verify 都失败。
-    这些更像场景问题（生成器没有可达性 / 间距检查，development.md 里的待办），不是哪个 harness 的问题。按约定没有再修。
+    这些部分是场景问题（生成器没有可达性 / 间距检查，development.md 里的待办）；seed 18 上 verify 能过，说明换一种做法也能绕过去。按约定没有再修。
 - **考虑过的方案**：
   - 把 seed 18 / 11 当"环境坏 seed"剔掉再算：会让数字更好看，但这正是在看过结果以后改测试集，没做。
   - 把 hidden_plain 单独列出来，和其他任务分开报：做了，README 里写明。

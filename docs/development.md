@@ -5,7 +5,7 @@ Active work only; direction and order in `docs/roadmap.md` (details: `scenarios-
 ## Roadmap step 1 leftovers
 
 - [ ] Reachability map per model hash for the scene generator (step 3); the gate keeps its box, IK refuses the rest
-- [ ] Clutter generator: keep random items clear of the cup and the box, not only of the scenario item (hidden seed 18: a box beside the cup blocked every pick, in every harness)
+- [ ] Clutter generator: keep random items clear of the cup and the box, not only of the scenario item (hidden seed 18: a box beside the cup; world_model's picks were blocked 4 times, hierarchical failed too)
 - [ ] Web: show failure codes and arm contacts on the episode page (metrics are in the API already)
 
 ## Roadmap steps 2-3: perception and kitting

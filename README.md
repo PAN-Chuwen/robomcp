@@ -136,7 +136,7 @@ was checked on seeds already seen. So the code was frozen (`e58b7d3`) and compar
 
 - **On clutter, the gap comes almost entirely from `hidden_plain`**, where verify scores 0/10. Without that task, verify scores 27/30 and world_model 29/30.
 - **On kitting-hard, a task suite that existed before world_model, it ties verify** with about 500× fewer prompt tokens: the model is asked to read the order, and code does the rest.
-- **Most remaining failures share a seed across harnesses**: hidden seed 18 (a box stands next to the cup and blocks every pick) and clutter_order seed 11. That points at the scene generator, which has no reachability or clearance check yet. Those seeds were kept in.
+- **Several failures share a seed across harnesses**: hidden seed 18 (world_model and hierarchical; a box stands next to the cup, and world_model's picks were blocked 4 times, though verify got through) and clutter_order seed 11 (three of the four). That points partly at the scene generator, which has no reachability or clearance check yet. Those seeds were kept in.
 
 Caveats: one model, small samples, synthetic scenes. Treat these numbers as a direction, not a benchmark.
 
