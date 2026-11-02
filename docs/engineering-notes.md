@@ -509,6 +509,76 @@ sim worker 每个 episode 一个进程，环境通过 MCP 对外，外部 agent 
 - **最后的方案**：`893c770`，`scripts/demo.sh` 的 start 分支。
 - **数据**：`make demo WORKERS=0` 之后 worker 进程数是 0；完整走过一遍"停止 → 启动"，从启动到 ready 用了 4.7 秒，演示脚本里的 8 个链接全部返回 200。
 
+### 31. 更复杂的场景：挡路的高盒子和倒扣的杯子
+
+- **我的问题**："okay keep pushing 1. 更加复杂的场景 2. spawn agents, 最近deepseek新出了agent架构，去调查，我们能不能复现 3. 更多agent 策略 4. 还有什么？"
+- **一开始的方案**：在 kitting 场景上加两个物体，让失败有"能看见、能处理"的原因（`scenarios-plan.md` 的 phase B）：
+  - 一个 3 × 3 × 7 cm 的紫色高盒子，放在目标物体旁边挡住夹爪；
+  - 一个 4.4 cm 宽、倒扣的方杯，盖住一个方块，让相机看不到它。
+  方向和朝向先随便取。
+- **遇到的问题**（都是 `scripts/probe_clutter.py` 测出来的）：
+  - 杯子由一块顶板和四面墙组成，而 `half_height` 和 `pre_grasp_opening` 只看物体的第一个 geom，于是把杯子当成一块 3 mm 的板。
+  - 4.4 cm 的杯子太宽，夹不起来：下降时 shoulder_lift 卡住，报 `blocked`。缩到 3.2 cm 后，单独夹能成功。
+  - 杯子转了约 1 rad 时，两个爪夹到的是 4.5 cm 的对角线，又报 `blocked`。离底座 16 cm 时，手腕会碰到杯子（3 次里 2 次）。
+  - 盒子只在某些方向上挡路：距离 3.5 cm 时，在 0°、180°、315° 三个方向会 `blocked`，其他方向能夹起来；距离 4.5 cm 时基本挡不住。
+  - 盲目重试的结果：盒子在目标"后面"（远离底座的一侧）时，6 个位置里有 4 个是第二次 pick 把盒子推倒，然后夹起方块；另外 2 个一直 `blocked`。
+  - 随机散布的邻居离被盖住的方块只有 4.5 cm，拿开杯子之后夹方块又被挡（seed 4）。这是任务没有设计的第二个障碍。
+- **考虑过的方案**：
+  - 圆杯：转角不再有影响，但方块的半对角线是 1.7 cm，杯子内径至少要 3.5 cm，外径 3.8 cm 已经超过能夹的宽度。
+  - 方杯摆正对着机械臂（朝向等于底座指向它的方向，再加 ±0.15 rad 抖动），位置限定在离底座 19 cm 以外：最后选了这个。
+  - 给"不要碰倒"做一个接触力指标：太间接。最后直接用状态判定：盒子中心高度低于 2.5 cm 就算倒了（立着是 3.5 cm，倒下是 1.5 cm）。
+- **最后的方案**：
+  - `src/robomcp/model/clutter.xml`：kitting 的物品加上 `purple_box` 和 `cyan_cup`（3.2 cm 方杯，内宽 2.6 cm）。
+  - `sim.py:183` `_extent`：物体尺寸改成所有 geom 的并集（`32ebf84`）。
+  - `server.py:235` `_obstructed_layout`：`setup.cover` 把杯子扣在物品上，`setup.block` 把盒子放在物品后方 3.5 cm；场景物品周围留出 6 cm 空位（`f7e640d`）。
+  - `tasks.py:87` 四个任务：`unblock`（盒子是别人的，不许碰倒）、`hidden`（提示"可能被盖住"）、`hidden_plain`（没有提示）、`clutter_order`（两种情况都有）。
+  - 测试：`tests/test_clutter.py`（`9aed5ab`）；网页的英文任务标题和 3D 模型导出：`d4c40a0`。
+- **数据**（`probe_clutter.py` C 部分，10 个 seed，写死的策略，不用 LLM）：
+
+  | 任务 | 盲目重试（同一个 pick 最多 3 次） | 先清障再夹 |
+  |---|---|---|
+  | unblock | 0/10（7 次碰倒盒子，3 次一直被挡） | 10/10 |
+  | hidden | 0/10（`not_detected`） | 10/10 |
+
+  环境本身就能把"重试"和"想清楚原因"分开：这正是 kitting-hard 做不到的地方（第 28 条之后的待办）。
+
+### 32. 两种新的 agent 策略：code-as-policy，以及复现 DeepSeek Harness
+
+- **我的问题**："2. spawn agents, 最近deepseek新出了agent架构，去调查，我们能不能复现 3. 更多agent 策略"
+- **一开始的方案**：派两个调研 agent。一个查 DeepSeek 最近发布了什么，以及能不能在我们的 harness 里复现；另一个查 2025–2026 年哪些推理时的 agent 策略是我们还没有、并且可能在我们的任务上拉开差距的。
+- **遇到的问题**：
+  - DeepSeek 的"新 agent 架构"不是一篇论文，而是 DeepSeek Harness（`dsh`，2026-08-13 开源）。V4.1-Flash（2026-10-17）专门针对它做了后训练。所以能复现的只有推理时的循环结构，训练出来的那部分只能直接调用他们的模型。
+  - `dsh` 的结构：
+    - 目标一直保持 active，直到模型自己标记 complete 或 blocked，中间有若干续跑轮；
+    - todo 列表每次整体替换；
+    - 冷启动的子 agent（不带父上下文）；
+    - 每次请求前压缩旧的工具结果。
+    它没有内置的校验器，这一点只来自第三方评测，未核实。
+  - 策略调研的结论：我们的失败几乎都是物理上的。它排出的前三是：在仿真副本里先试（L 级工作量）、让模型写程序调用技能（M 级）、强规划模型配弱执行模型（S 级）。
+- **考虑过的方案**：
+  - 仿真副本试错（Embodied Tree of Thoughts）：效果可能最大，但要给 agent 一个用感知结果搭的物理副本，工作量大，先放进待办。
+  - Reflexion 式跨集记忆：要按 agent 版本存记忆，还要分训练集和测试集，先不做。
+  - 最后做了三件事：
+    - code-as-policy；
+    - `dsh` 的循环结构；
+    - `executor_model`（执行循环换一个模型），作为 Plan-and-Act 的开关。
+- **最后的方案**：
+  - `harness.py`：`_executor` 加 `on_step` 钩子，对应 `dsh` 的 pre-step；`llm_exec` 和主模型共用 token 计数（`5765fe2`）。
+  - `architectures.py:340` `solve_code`：模型写 `async def main()`，harness 执行它，再把调用记录、程序自己的 log 和最新场景交回模型，最多重写 3 次。
+    - 程序没有 import，只有一小组内置函数，每个程序最多 40 次机器人调用。这只能防住无心的错误，挡不住有意的攻击，跑不受信任的模型要放进 worker 容器。
+  - `architectures.py:421` `solve_dsh`：
+    - todo_write、delegate（新上下文的子执行器）、goal_update（blocked 时由 harness 代为 `report_infeasible`）；
+    - 没标记就停下时，用 `on_done` 续跑，最多 3 轮；
+    - `on_step` 把最近 6 个之前的工具结果截到 200 字（`7cb547e`）。
+  - 网页时间线显示这两种 harness 的新事件：程序、todo、子 agent、目标轮次、压缩（`daeba78`）。
+  - 离线测试用写死回复的模型跑通真实的 harness、MCP server 和仿真：`tests/test_architectures.py`。
+- **数据**：
+  - 真实模型的冒烟测试（gemini-flash-latest，seed 1）：
+    - code 跑 `hidden`：1 个程序就成功（先拿开杯子，再装方块），2 次模型调用，4.2k prompt tokens；
+    - dsh 跑 `unblock`：失败。pick 被挡以后它 `go_home`、重新看了一次场景、再 pick，把盒子推倒，然后宣布 complete，根本没注意到盒子倒了。9 次模型调用，55k tokens。
+  - clutter 套件上 7 种 harness × 4 个任务 × 5 个 seed 的结果见下一条。
+  - 测试：robomcp 39 → 48，web 158 → 160。
+
 ## 面试可能问到的
 
 - **为什么不让 LLM 直接控制关节？** 见第 1 条。分层（System 2 规划 + System 1 执行）也是业界主流（Gemini Robotics-ER + VLA、π0.5、GR00T N1）。
