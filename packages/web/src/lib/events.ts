@@ -125,6 +125,44 @@ export function describeEvent(e: TraceEvent): EventView {
       else if (e.changes.length === 0) v.body = "nothing changed: done accepted";
       else v.items = e.changes;
       break;
+    case "program":
+      v.label = `program ${e.attempt}`;
+      v.tone = "model";
+      v.model = e.code ?? "(no code block in the reply)";
+      break;
+    case "program_result":
+      v.label = `program ${e.attempt} · ${e.status === "finished" ? "finished" : "raised"}`;
+      v.tone = e.status === "finished" ? "harness" : "fail";
+      v.items = e.calls;
+      v.body = e.error;
+      v.chips = e.notes.map((n) => `log: ${n}`);
+      break;
+    case "todo": {
+      const mark: Record<string, string> = { completed: "✓", in_progress: "▸", pending: "○" };
+      v.label = `todo · ${e.todos.filter((t) => t.status === "completed").length}/${e.todos.length} done`;
+      v.tone = "model";
+      v.items = e.todos.map((t) => `${mark[t.status] ?? "○"} ${t.content}`);
+      break;
+    }
+    case "delegate":
+      v.label = `subagent · ${e.phase}`;
+      v.tone = "think";
+      v.heading = e.task || null;
+      v.headingBy = e.phase === "start" ? "asks" : null;
+      v.model = e.result;
+      break;
+    case "goal":
+      v.label = e.phase === "active" ? `goal · continuation round ${e.round ?? "?"}` : `goal · ${e.phase}`;
+      v.tone = e.phase === "complete" ? "pass" : e.phase === "blocked" ? "fail" : "harness";
+      v.body = e.phase === "active" ? "the model stopped without marking the goal: sent back to work" : null;
+      v.model = e.message;
+      break;
+    case "compaction":
+      v.label = "compaction";
+      v.tone = "harness";
+      v.dim = true;
+      v.body = `shrank ${e.shrunk} old tool result${e.shrunk === 1 ? "" : "s"}, kept the latest ${e.kept ?? "?"} whole`;
+      break;
     case "tool":
       v.label = "executor";
       v.tone = "tool";

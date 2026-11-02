@@ -117,3 +117,34 @@ describe("orchestrator and closed-loop events", () => {
     expect(v).toMatchObject({ label: "planner · feasible", model: "可以完成", body: "pick red_cube → place_in_tray" });
   });
 });
+
+describe("code and dsh events", () => {
+  it("shows a program as model output and its result as calls, error and log lines", () => {
+    expect(describeEvent(toTraceEvent({ kind: "program", attempt: 1, code: "async def main():\n    pass" }))).toMatchObject({
+      label: "program 1", tone: "model", model: "async def main():\n    pass",
+    });
+    const r = describeEvent(toTraceEvent({
+      kind: "program_result", attempt: 2, status: "raised", error: "RuntimeError: cube: blocked",
+      calls: ["get_scene() -> scene", "pick('red_cube') -> error blocked"], notes: ["red visible: True"],
+    }));
+    expect(r).toMatchObject({ label: "program 2 · raised", tone: "fail", body: "RuntimeError: cube: blocked", chips: ["log: red visible: True"] });
+    expect(r.items).toHaveLength(2);
+  });
+
+  it("shows the todo list with progress, subagents, goal rounds and compaction", () => {
+    const todo = describeEvent(toTraceEvent({ kind: "todo", todos: [
+      { content: "lift the cup", status: "completed" }, { content: "pack blue", status: "in_progress" },
+    ] }));
+    expect(todo).toMatchObject({ label: "todo · 1/2 done", items: ["✓ lift the cup", "▸ pack blue"] });
+    expect(describeEvent(toTraceEvent({ kind: "delegate", task: "move the box", phase: "end", result: "moved" })))
+      .toMatchObject({ label: "subagent · end", heading: "move the box", model: "moved" });
+    expect(describeEvent(toTraceEvent({ kind: "goal", phase: "active", round: 2 }))).toMatchObject({
+      label: "goal · continuation round 2", tone: "harness",
+    });
+    expect(describeEvent(toTraceEvent({ kind: "goal", phase: "blocked", round: 1, message: "soap slips" })))
+      .toMatchObject({ label: "goal · blocked", tone: "fail", model: "soap slips" });
+    expect(describeEvent(toTraceEvent({ kind: "compaction", shrunk: 3, kept: 6 }))).toMatchObject({
+      dim: true, body: "shrank 3 old tool results, kept the latest 6 whole",
+    });
+  });
+});

@@ -85,6 +85,46 @@ export interface ThinkEvent {
   question: string;
   answer: string;
 }
+/** Code harness: a program the model wrote (null when its reply had no code block). */
+export interface ProgramEvent {
+  kind: "program";
+  attempt: number;
+  code: string | null;
+}
+/** Code harness: how a program ended, the robot calls it made (with results) and its own log lines. */
+export interface ProgramResultEvent {
+  kind: "program_result";
+  attempt: number;
+  status: string;
+  error: string | null;
+  calls: string[];
+  notes: string[];
+}
+/** dsh harness: the whole todo list, replaced on every write. */
+export interface TodoEvent {
+  kind: "todo";
+  todos: { content: string; status: string }[];
+}
+/** dsh harness: a fresh-context subagent starting or ending. */
+export interface DelegateEvent {
+  kind: "delegate";
+  task: string;
+  phase: string;
+  result: string | null;
+}
+/** dsh harness: the goal's phase (active rounds are continuations; complete / blocked come from the model). */
+export interface GoalEvent {
+  kind: "goal";
+  phase: string;
+  round: number | null;
+  message: string | null;
+}
+/** dsh harness: old tool results shrunk before a model request. */
+export interface CompactionEvent {
+  kind: "compaction";
+  shrunk: number;
+  kept: number | null;
+}
 export interface ReobserveEvent {
   kind: "reobserve";
   round: number | null;
@@ -143,6 +183,12 @@ export type TraceEvent =
   | ReflectEvent
   | ThinkEvent
   | ReobserveEvent
+  | ProgramEvent
+  | ProgramResultEvent
+  | TodoEvent
+  | DelegateEvent
+  | GoalEvent
+  | CompactionEvent
   | ToolEvent
   | HarnessCallEvent
   | SayEvent
@@ -207,6 +253,28 @@ export function toTraceEvent(r: unknown): TraceEvent {
     }
     case "think":
       return { kind: "think", tool: str(r.tool) ?? "?", question: str(r.question) ?? "", answer: str(r.answer) ?? "" };
+    case "program":
+      return { kind: "program", attempt: num(r.attempt) ?? 1, code: str(r.code) };
+    case "program_result":
+      return {
+        kind: "program_result",
+        attempt: num(r.attempt) ?? 1,
+        status: str(r.status) ?? "?",
+        error: str(r.error),
+        calls: strings(r.calls),
+        notes: strings(r.notes),
+      };
+    case "todo":
+      return {
+        kind: "todo",
+        todos: (Array.isArray(r.todos) ? r.todos : []).filter(isObj).map((t) => ({ content: str(t.content) ?? "?", status: str(t.status) ?? "pending" })),
+      };
+    case "delegate":
+      return { kind: "delegate", task: str(r.task) ?? "", phase: str(r.phase) ?? "?", result: str(r.result) };
+    case "goal":
+      return { kind: "goal", phase: str(r.phase) ?? "?", round: num(r.round), message: str(r.message) };
+    case "compaction":
+      return { kind: "compaction", shrunk: num(r.shrunk) ?? 0, kept: num(r.kept) };
     case "reobserve":
       return { kind: "reobserve", round: num(r.round), changes: Array.isArray(r.changes) ? strings(r.changes).map(harnessText) : null };
     case "tool":
