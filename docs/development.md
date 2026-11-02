@@ -51,6 +51,9 @@ Active work only; direction and order in `docs/roadmap.md` (details: `scenarios-
       or force `secure` in production
 - [ ] Comparison: list the discordant pairs with both episode ids (needs an API endpoint), so each piece of evidence
       links to its two replays
+- [ ] Episode page: say which condition of the task check failed (e.g. "purple_box knocked over", "blue_cube not in
+      the tote"); the explanation now only lists belief divergences, which miss a box that fell where the agent never
+      looked again. Tasks need an `explain(before, after)` next to `check`, stored in the episode's metrics
 - [ ] Replay: frames / video once workers store them; link the eval check's before/after scenes side by side
 - [ ] Experiment list: server-side pagination (the page asks for the API's maximum of 200); episode filters by task
       and seed (needs API query parameters)
