@@ -1,6 +1,6 @@
 # RoboMCP
 
-SO-101 robot arm in a MuJoCo tabletop scene, exposed to LLM agents as MCP tools, plus a hand-written agent harness (bare / verify / plan) and an eval that compares harness designs under injected failures.
+SO-101 robot arm in MuJoCo tabletop scenes (tabletop, kitting, clutter), exposed to LLM agents as MCP tools, plus hand-written agent harnesses (bare / verify / plan presets and five architectures) and an eval platform that compares harness designs.
 
 ## Architecture
 
@@ -20,8 +20,10 @@ robomcp/
 │                                   #   engineering-notes.md
 ├── scripts/probe_*.py              # measured mechanisms: grasp tolerance, camera, gripper signal,
 │                                   #   obstacle contacts, cloth cost and pinch, camera depth estimation,
-│                                   #   grasp slip (friction / mass / speed), kitting failure rates
+│                                   #   grasp slip (friction / mass / speed), kitting failure rates, a box behind / a cup over an item
 ├── tests/
+│   ├── test_architectures.py       # code and dsh harnesses driven by a scripted model; executor_model config
+│   ├── test_clutter.py             # a cup hides an item until lifted; a box behind an item must be moved first
 │   ├── test_kitting.py             # cluttered layouts, orders checked from truth, infeasible needs a report
 │   ├── test_perception.py          # camera estimates, hidden objects absent, seeded sensor error
 │   ├── test_replay.py              # replay reproduces scripted runs (also noisy camera), flags divergence
@@ -29,7 +31,7 @@ robomcp/
 │   ├── test_safety.py              # gate blocks unsafe coordinates before anything moves
 │   └── test_sim.py                 # grasp signal, failure codes, stall detection, IK budget, contacts
 └── src/robomcp/
-    ├── sim.py                      # TabletopSim: scenes (tabletop | kitting), mink IK, pick/place skills,
+    ├── sim.py                      # TabletopSim: scenes (tabletop | kitting | clutter), mink IK, pick/place skills,
     │                               #   stall detection, contact monitor, pose track, look pose, rendering,
     │                               #   live frames, real-time pacing, failure injection (legacy slip)
     ├── perception.py               # Perception seam: oracle | seg-depth | colour-depth (top RGB-D camera)
@@ -37,13 +39,16 @@ robomcp/
     ├── safety.py                   # deterministic gate on move_to / place_at coordinates
     ├── scene_export.py             # visual geometry (scene.json + meshes.bin) for the web 3D replay
     ├── model/                      # SO-101 MJCF + STL meshes (MuJoCo Menagerie, Apache-2.0); scene.xml
-    │                               #   (three cubes, tray), kitting.xml (cubes, can, soap, walled tote)
+    │                               #   (three cubes, tray), kitting.xml (cubes, can, soap, walled tote), clutter.xml
+    │                               #   (kitting + a tall box that blocks the jaw, an upside-down cup that hides an item)
     └── agent/
         ├── llm.py                  # OpenAI-compatible client (DeepSeek / Gemini), token + cache accounting
         ├── harness.py              # Harness: executor loop, planner and verifier sub-agents, traces; config axes
         │                           #   (harness, planning, verification, reobserve, recovery), presets
         ├── architectures.py        # closed_loop (world state + code checks), hierarchical (subtasks with
-        │                           #   postconditions, reflector), orchestrator (thinking tools: planner, verifier, VLM)
+        │                           #   postconditions, reflector), orchestrator (thinking tools: planner, verifier, VLM),
+        │                           #   code (the model writes a program over the skills), dsh (DeepSeek Harness loop:
+        │                           #   goal rounds, todo, fresh-context delegate, compaction)
         ├── tasks.py                # eval tasks with scene-based success checks; each names its scene and
         │                           #   scenario (items pre-placed in the tote, a co-worker who unpacks one)
         ├── replay.py               # re-run an episode log on a fresh sim, compare each step, write viewer
@@ -163,9 +168,11 @@ API key: `DEEPSEEK_API_KEY` or `GEMINI_API_KEY` in `.env` (gitignored); on macOS
   (`SkillError` in `sim.py`: `grasp_missed`, `blocked`, `unreachable`, … plus `gate_blocked`).
 - Harness hides `look`, `start_recording`, `save_recording`, `reset_scene` from the model (`HIDDEN_TOOLS`).
 - Agent config (platform agent versions, `Harness(config=…)`): `mode` picks a preset (`bare` | `verify` | `plan` |
-  `closed_loop` | `hierarchical` | `orchestrator`; the last three set `harness`), and any axis overrides it: `planning` (`none` | `upfront`), `verification` (`none` | `end`), `reobserve` (bool: read the
+  `closed_loop` | `hierarchical` | `orchestrator` | `code` | `dsh`; the last five set `harness`), and any axis overrides it: `planning` (`none` | `upfront`), `verification` (`none` | `end`), `reobserve` (bool: read the
   scene again before accepting "done"), `recovery` (`free` | `guided`: hint per failure code). See `harness.AXES`.
-- Env read by the server: `ROBOMCP_SCENE` (`tabletop` | `kitting`), `ROBOMCP_PERCEPTION` (`oracle` | `seg-depth` |
+  `executor_model` (a model name) runs the executor loop on a second model; planner, verifier and reflector stay on
+  the main one.
+- Env read by the server: `ROBOMCP_SCENE` (`tabletop` | `kitting` | `clutter`), `ROBOMCP_PERCEPTION` (`oracle` | `seg-depth` |
   `colour-depth`), `ROBOMCP_DEPTH_NOISE_M`, `ROBOMCP_EXTRINSIC` (`dx,dy,dz,yaw_deg`), `ROBOMCP_LIVE_DIR` (write live
   frames + real-time pacing), `ROBOMCP_SLIP` (failure probability), `ROBOMCP_SLIP_MODE` (`immediate` | `delayed`).
   With a camera, `get_scene` first moves the arm to its look pose; hidden objects are absent from observations.
