@@ -194,6 +194,7 @@ async def solve_hierarchical(h: Harness, robot, tools, goal: str, scene: str, re
     infeasible = list(p["infeasible"])
     queue, done, replans = list(p["subtasks"]), [], 0
     final_expect: dict = {}
+    seen = {o["name"] for o in (first or {}).get("objects", [])}
     while queue:
         sub = queue.pop(0)
         expect = sub.get("expect") or {}
@@ -211,6 +212,19 @@ async def solve_hierarchical(h: Harness, robot, tools, goal: str, scene: str, re
             if not missing:
                 done.append(str(sub.get("goal")))
                 final_expect = expect
+                # New information, new plan: a subtask that uncovered an object (a cup lifted off a cube) leaves
+                # the planner's queue blind to it, since the plan was written before anyone could see it.
+                visible = {o["name"] for o in (_scene_of(after) or {}).get("objects", [])}
+                revealed = sorted(visible - seen)
+                seen |= visible
+                if revealed and replans < 2:
+                    replans += 1
+                    h._log(res, "reobserve", round=replans, changes=[f"newly seen: {n}" for n in revealed])
+                    p = plan(after, done)
+                    h._log(res, "plan", plan=p, replan=replans)
+                    infeasible = [i for i in infeasible if i.get("item") not in revealed]
+                    infeasible += [i for i in p["infeasible"] if i not in infeasible]
+                    queue = list(p["subtasks"])
                 break
             attempts += 1
             recent = [f"第{s}步 {t}: {c}" for s, t, c in res.failures[-6:]]

@@ -139,3 +139,20 @@ def test_upright_postcondition_catches_a_box_knocked_over():
     assert _missing(expect, scene(0.034), scene(0.035)) == []
     assert _missing(expect, scene(-0.005), scene(0.035)) == ["purple_box knocked over"]  # on its side: 4 cm lower
     assert _missing(expect, scene(-0.005)) == []  # no first observation, nothing to compare
+
+
+def test_hierarchical_replans_when_a_subtask_reveals_an_object():
+    lift = {"infeasible": [], "subtasks": [{"goal": "lift cyan_cup and look under it",
+                                            "expect": {"in_tray": [], "not_in_tray": ["cyan_cup"]}}]}
+    pack = {"infeasible": [], "subtasks": [{"goal": "pack blue_cube", "expect": {"in_tray": ["blue_cube"]}}]}
+    llm = Scripted([
+        ("say", json.dumps(lift)),
+        ("pick", {"object_name": "cyan_cup"}), ("place_at", {"x": 0.30, "y": -0.04}), ("say", "cup moved"),
+        ("say", json.dumps(pack)),  # the replan, written after the cube came into view
+        ("pick", {"object_name": "blue_cube"}), ("place_in_tray", {}), ("say", "packed"),
+    ])
+    t, res = _run("hierarchical", "hidden_plain", llm)
+    revealed = [e for e in res.events if e["kind"] == "reobserve"]
+    assert revealed and revealed[0]["changes"] == ["newly seen: blue_cube"]
+    assert [e.get("replan") for e in res.events if e["kind"] == "plan"] == [None, 1]
+    assert t.check(res.truth_before, res.truth_after)
