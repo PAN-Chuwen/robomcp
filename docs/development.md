@@ -20,6 +20,17 @@ Active work only; direction and order in `docs/roadmap.md` (details: `scenarios-
 - [ ] Detection uncertainty in observations (visible fraction is there; no positional uncertainty yet)
 - [ ] Kitting: place_in_tray picks slots by clearance only; it ignores item heights (a 5 cm can next to a cube)
 
+## Harness strategies (research 2026-11-02)
+
+- [ ] Look-ahead in a simulator copy (Embodied Tree of Thoughts, arXiv 2512.08188): a `simulate(actions)` tool on a
+      scratch MjData built from perceived state (not truth), K candidate plans, best one executed
+- [ ] Lessons across episodes (ReasoningBank, arXiv 2509.25140): distil failures into short lessons per agent
+      version; needs sequential seeds and a train / test split so the eval stays fair
+- [ ] `executor_model` experiment: strong planner, weak executor (flash-lite) on kitting-hard and clutter
+- [ ] dsh on DeepSeek's own model (V4.1-Flash, thinking mode): `llm.py` must send `thinking` and pass
+      `reasoning_content` back with tool calls; our DeepSeek default `deepseek-chat` was scheduled for removal
+      on 2026-07-24 (unverified whether it still answers)
+
 ## M1: platform skeleton
 
 - [ ] Postgres row-level security on every tenant table (`org_id = current_setting('app.org_id')`), with the API
@@ -40,9 +51,6 @@ Active work only; direction and order in `docs/roadmap.md` (details: `scenarios-
       or force `secure` in production
 - [ ] Comparison: list the discordant pairs with both episode ids (needs an API endpoint), so each piece of evidence
       links to its two replays
-- [ ] Replay: carry the agent's last observation forward as its belief and diff that against later truth; per-step
-      diffs cannot show the delayed slip, because the episode log records truth at the same instant as the
-      (still correct) observation and the cube only slips afterwards
 - [ ] Replay: frames / video once workers store them; link the eval check's before/after scenes side by side
 - [ ] Experiment list: server-side pagination (the page asks for the API's maximum of 200); episode filters by task
       and seed (needs API query parameters)
