@@ -13,6 +13,11 @@
 - dsh (DeepSeek Harness, github.com/deepseek-ai/deepseek-harness, 2026): one executor inside a goal that stays
   active until the model marks it complete or blocked (continuation rounds), a todo list replaced whole on each
   write, delegation to fresh-context subagents, and compaction of old tool results before each request.
+- world_model (TAMP-style): the model parses the order into a goal and constraints once; the harness keeps a world
+  model (seen objects, items the order needs but nobody has seen, constraints) and acts through macros with checked
+  effects (pack, clear, unpack, search under a cover, report). policy "code" picks each macro by fixed rules and asks
+  the model only what needs judgement (what could hide an item, what to do when the rules run out); policy "llm"
+  asks the model for every step over the same world model and macros.
 
 Each solver is `async (harness, robot, tools, goal, scene, res) -> None`, like Harness._solve, and leaves
 `res.final_text` set. Robot calls go through `harness._call`, so step numbers keep matching the episode log.
@@ -501,5 +506,204 @@ async def solve_dsh(h: Harness, robot, tools, goal: str, scene: str, res: RunRes
     res.final_text = f"goal {state['phase']} after {state['rounds']} continuation rounds: {final}"
 
 
+# ------------------------------------------------------------------------------------------------ world model
+
+ORDER_PROMPT = """把机械臂装箱订单解析成目标和约束。只输出 JSON：
+{"pack": ["必须装进箱子的物体名"], "keep_out": ["必须不在箱子里的物体名"], "upright": ["不能碰倒的物体名"]}
+物体名用场景里的名字（比如 red_cube）。订单要的东西如果场景里看不到，按场景里的命名方式写出它的名字（比如 蓝色方块 → blue_cube），
+照样放进 pack：它可能被盖住了。订单说"别的东西不要装"时，场景里其余物体都放进 keep_out。"""
+
+COVER_PROMPT = """订单要的物体 {item} 在相机画面里看不到。下面是相机看到的物体（名字、位置、是否在箱子里）。
+哪些物体可能盖住或挡住了它（比如倒扣的杯子、盒子）？按可能性从高到低排列，没有就给空列表。只输出 JSON：{{"covers": ["物体名"]}}
+{scene}"""
+
+POLICY_PROMPT = """你控制一台装箱机械臂的下一步。harness 维护世界模型并执行宏动作，每个宏的效果都由代码检查：
+- pack(x)：抓起 x 放进箱子；- clear(x)：把 x 挪到桌上的空地（给别的东西让路）；- unpack(x)：把 x 从箱子里拿出来放到桌上；
+- search(x)：拿开 x，看它下面有没有东西；- report(x)：上报 x 做不到（说明原因）；- done：目标和约束都满足了。
+只输出 JSON：{"action": "pack|clear|unpack|search|report|done", "object": "物体名", "reason": "一句话"}"""
+
+MAX_WM_ACTIONS = 16
+NEAR_M = 0.06  # objects this close to a blocked target are what the jaw ran into (a box behind an item stands 3.5 cm)
+
+
+@dataclass
+class Belief:
+    """The harness's world model: last observation of each object, items the order needs that were never seen,
+    covers already searched, and what was given up (reported) with why."""
+
+    seen: dict[str, dict] = field(default_factory=dict)  # name -> {"position", "in_tray", "step"}
+    first_z: dict[str, float] = field(default_factory=dict)
+    searched: set[str] = field(default_factory=set)
+    covers: dict[str, list[str]] = field(default_factory=dict)  # hidden item -> candidate covers, best first
+    given_up: dict[str, str] = field(default_factory=dict)
+    tries: dict[str, int] = field(default_factory=dict)
+    tray: dict = field(default_factory=dict)
+    visible: set[str] = field(default_factory=set)
+
+    def update(self, scene: dict, step: int) -> None:
+        self.tray = scene.get("tray", self.tray)
+        self.visible = {o["name"] for o in scene["objects"]}
+        for o in scene["objects"]:
+            self.seen[o["name"]] = {"position": o["position"], "in_tray": o["in_tray"], "step": step}
+            self.first_z.setdefault(o["name"], o["position"][2])
+
+    def in_tray(self, name: str) -> bool:
+        return name in self.visible and self.seen[name]["in_tray"]
+
+    def knocked_over(self, name: str) -> bool:
+        return name in self.visible and self.seen[name]["position"][2] < self.first_z[name] - UPRIGHT_DROP_M
+
+    def free_spot(self, avoid: str | None = None) -> tuple[float, float] | None:
+        """A table spot 6 cm from everything seen, outside the tote, inside the safety gate."""
+        tx, ty = (self.tray.get("position") or (0.12, 0.2, 0))[:2]
+        half = (self.tray.get("size_m") or 0.144) / 2 + 0.03
+        pts = [v["position"][:2] for n, v in self.seen.items() if n != avoid]
+        for x in (0.30, 0.27, 0.24, 0.21, 0.18):
+            for y in (-0.16, -0.12, -0.08, -0.04, 0.0, 0.04):
+                if abs(x - tx) < half and abs(y - ty) < half:
+                    continue
+                if all(math.dist((x, y), p) > 0.06 for p in pts):
+                    return x, y
+        return None
+
+    def summary(self, goal: dict) -> str:
+        rows = [f"{n}: {'箱中' if v['in_tray'] else '桌上'} ({v['position'][0]:.3f}, {v['position'][1]:.3f})"
+                f"{'' if n in self.visible else ' [现在看不到]'}{' [倒了]' if self.knocked_over(n) else ''}"
+                for n, v in sorted(self.seen.items())]
+        unseen = [n for n in goal["pack"] if n not in self.seen]
+        return ("世界模型：" + "；".join(rows) + f"\n订单要但从没看到过：{unseen or '无'}；已经拿开看过：{sorted(self.searched) or '无'}"
+                f"；已放弃：{self.given_up or '无'}\n目标：装进箱子 {goal['pack']}；不能在箱子里 {goal['keep_out']}；"
+                f"不能碰倒 {goal['upright']}")
+
+
+async def solve_world_model(h: Harness, robot, tools, goal: str, scene: str, res: RunResult) -> None:
+    belief = Belief()
+
+    def observe(out: str) -> dict | None:
+        sc = _scene_of(out)
+        if sc:
+            belief.update(sc, res.robot_steps - 1)
+        return sc
+
+    observe(scene)
+    msg = h.llm.chat([{"role": "system", "content": ORDER_PROMPT},
+                      {"role": "user", "content": f"订单：{goal}\n场景：{_brief(_scene_of(scene) or {'objects': []})}"}])
+    parsed = _parse(msg.content or "")
+    order = {k: [str(n) for n in (parsed.get(k) or []) if isinstance(n, str)] for k in ("pack", "keep_out", "upright")}
+    order["keep_out"] = [n for n in order["keep_out"] if n not in order["pack"]]
+    h._log(res, "order", order=order)
+
+    async def act(name: str, args: dict) -> dict:
+        out = await h._call(robot, res, name, args, by="executor")
+        res.tool_calls += 1
+        observe(out)
+        return _parse(out)
+
+    async def look() -> None:
+        observe(await h._call(robot, res, "get_scene", {}))
+
+    async def move_aside(x: str) -> str | None:
+        """pick x and put it on a free spot; the failure code, or None."""
+        r = await act("pick", {"object_name": x})
+        if not r.get("ok"):
+            return r.get("error") or "unknown"
+        spot = belief.free_spot(avoid=x)
+        if spot is None:
+            return "no_free_spot"
+        r = await act("place_at", {"x": spot[0], "y": spot[1]})
+        return None if r.get("ok") else (r.get("error") or "unknown")
+
+    async def run_macro(action: str, x: str, reason: str = "") -> str | None:
+        """Execute one macro; returns its failure code (None when its effect holds in the next observation)."""
+        if action == "pack":
+            r = await act("pick", {"object_name": x})
+            err = None if r.get("ok") else (r.get("error") or "unknown")
+            if err is None:
+                r = await act("place_in_tray", {})
+                err = None if r.get("ok") else (r.get("error") or "unknown")
+            await look()  # after a failure too: the skill's own scene is taken with the arm in the camera's view
+            if err is None and not belief.in_tray(x):
+                err = "not_in_tray_after"
+        elif action in ("clear", "unpack", "search"):
+            err = await move_aside(x)
+            if action == "search":
+                belief.searched.add(x)
+            await look()
+            if err is None and action == "unpack" and belief.in_tray(x):
+                err = "still_in_tray"
+        elif action == "report":
+            belief.given_up[x] = reason or "given up"
+            err = None
+        else:
+            err = "unknown_action"
+        if err and err != "unknown_action":
+            belief.tries[x] = belief.tries.get(x, 0) + 1
+        h._log(res, "action", action=action, object=x, error=err, reason=reason or None)
+        return err
+
+    def covers_for(item: str) -> list[str]:
+        if item not in belief.covers:
+            sc = {"objects": [{"name": n, "position": v["position"], "in_tray": v["in_tray"]}
+                              for n, v in belief.seen.items() if n in belief.visible]}
+            m = h.llm.chat([{"role": "user", "content": COVER_PROMPT.format(item=item, scene=_brief(sc))}])
+            cands = [c for c in (_parse(m.content or "").get("covers") or []) if c in belief.visible and c != item]
+            belief.covers[item] = cands
+            h._log(res, "hypothesis", item=item, covers=cands)
+        return [c for c in belief.covers[item] if c not in belief.searched]
+
+    def next_by_rules(last: tuple[str, str, str | None] | None) -> tuple[str, str, str]:
+        for x in order["keep_out"]:
+            if belief.in_tray(x) and x not in belief.given_up:
+                return ("unpack", x, "the order keeps it out of the tote") if belief.tries.get(x, 0) < 2 else \
+                       ("report", x, f"could not take {x} out of the tote")
+        for x in order["pack"]:
+            if belief.in_tray(x) or x in belief.given_up:
+                continue
+            if x not in belief.visible:
+                todo = covers_for(x)
+                return ("search", todo[0], f"{x} may be under it") if todo else \
+                       ("report", x, f"{x} not seen, nothing left that could hide it")
+            if last and last[1] == x and last[2] == "blocked":
+                tx, ty = belief.seen[x]["position"][:2]
+                near = sorted((math.dist((tx, ty), v["position"][:2]), n) for n, v in belief.seen.items()
+                              if n != x and n in belief.visible and not v["in_tray"] and n not in order["pack"])
+                if near and near[0][0] < NEAR_M and belief.tries.get(near[0][1], 0) < 2:
+                    return "clear", near[0][1], f"{near[0][1]} stands {100 * near[0][0]:.1f} cm from {x}: in the jaw's way"
+            if belief.tries.get(x, 0) >= 3:
+                return "report", x, f"{x} failed 3 times"
+            return "pack", x, "on the order"
+        return "done", "", "goal and constraints hold"
+
+    def next_by_model(last: tuple[str, str, str | None] | None) -> tuple[str, str, str]:
+        note = f"\n上一步：{last[0]}({last[1]}) -> {last[2] or 'ok'}" if last else ""
+        m = h.llm.chat([{"role": "system", "content": POLICY_PROMPT},
+                        {"role": "user", "content": f"订单：{goal}\n{belief.summary(order)}{note}"}])
+        d = _parse(m.content or "")
+        return str(d.get("action", "done")), str(d.get("object", "")), str(d.get("reason", ""))
+
+    policy = next_by_model if h.config.get("policy") == "llm" else next_by_rules
+    last = None
+    for _ in range(MAX_WM_ACTIONS):
+        action, x, reason = policy(last)
+        if action == "done":
+            break
+        if action != "report" and x not in belief.seen:
+            h._log(res, "action", action=action, object=x, error="unknown_object", reason=reason)
+            last = (action, x, "unknown_object")
+            continue
+        last = (action, x, await run_macro(action, x, reason))
+    await look()
+    broken = [n for n in order["upright"] if belief.knocked_over(n)]
+    missing = [n for n in order["pack"] if not belief.in_tray(n) and n not in belief.given_up]
+    h._log(res, "check", goal="final check", passed=not broken and not missing,
+           missing=[f"{n} not in the tray" for n in missing] + [f"{n} knocked over" for n in broken])
+    if belief.given_up:
+        await h._call(robot, res, "report_infeasible",
+                      {"reason": "；".join(f"{n}: {why}" for n, why in belief.given_up.items())})
+    res.final_text = (f"packed {[n for n in order['pack'] if belief.in_tray(n)]}"
+                      + (f"; reported {sorted(belief.given_up)}" if belief.given_up else "")
+                      + (f"; knocked over {broken}" if broken else ""))
+
+
 SOLVERS = {"closed_loop": solve_closed_loop, "hierarchical": solve_hierarchical, "orchestrator": solve_orchestrator,
-           "code": solve_code, "dsh": solve_dsh}
+           "code": solve_code, "dsh": solve_dsh, "world_model": solve_world_model}

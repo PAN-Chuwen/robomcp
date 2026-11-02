@@ -53,10 +53,12 @@ VERIFIER_PROMPT = """你是校验者。对比执行前和执行后的场景，�
 # reobserve: before the executor's "done" is accepted, the harness reads the scene again and hands it back (a
 # closed loop without a verifier call). recovery: "guided" appends what a failure code usually calls for.
 # `harness` picks the architecture: "classic" is the single executor shaped by the axes above;
-# closed_loop / hierarchical / orchestrator / code / dsh are the designs in robomcp.agent.architectures.
+# closed_loop / hierarchical / orchestrator / code / dsh / world_model are the designs in robomcp.agent.architectures.
+# policy (world_model only): "code" picks each step by fixed rules over the world model, "llm" asks the model.
 # executor_model (free, not an axis): a second model for the executor loop; the planner, verifier and reflector
 # stay on the main model (Plan-and-Act: a strong planner over a cheap executor).
-AXES: dict[str, tuple] = {"harness": ("classic", "closed_loop", "hierarchical", "orchestrator", "code", "dsh"),
+AXES: dict[str, tuple] = {"harness": ("classic", "closed_loop", "hierarchical", "orchestrator", "code", "dsh",
+                                      "world_model"), "policy": ("code", "llm"),
                           "planning": ("none", "upfront"), "verification": ("none", "end"),
                           "reobserve": (False, True), "recovery": ("free", "guided")}
 _CLASSIC = {"harness": "classic", "planning": "none", "verification": "none", "reobserve": False,
@@ -70,6 +72,8 @@ PRESETS = {
     "orchestrator": {**_CLASSIC, "harness": "orchestrator", "recovery": "guided"},
     "code": {**_CLASSIC, "harness": "code"},  # failure codes reach the program as return values, not hints
     "dsh": {**_CLASSIC, "harness": "dsh"},  # DeepSeek Harness's loop shape; it gives no recovery hints either
+    "world_model": {**_CLASSIC, "harness": "world_model", "policy": "code"},
+    "world_model_llm": {**_CLASSIC, "harness": "world_model", "policy": "llm"},
 }
 MAX_REOBSERVE = 2
 RECOVERY_HINTS = {

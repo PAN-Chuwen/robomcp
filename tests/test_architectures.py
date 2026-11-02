@@ -156,3 +156,41 @@ def test_hierarchical_replans_when_a_subtask_reveals_an_object():
     assert revealed and revealed[0]["changes"] == ["newly seen: blue_cube"]
     assert [e.get("replan") for e in res.events if e["kind"] == "plan"] == [None, 1]
     assert t.check(res.truth_before, res.truth_after)
+
+
+def _order(pack, keep_out=(), upright=()):
+    return ("say", json.dumps({"pack": list(pack), "keep_out": list(keep_out), "upright": list(upright)}))
+
+
+def test_world_model_searches_under_a_cover_for_an_unseen_item():
+    llm = Scripted([_order(["blue_cube"]), ("say", json.dumps({"covers": ["cyan_cup"]}))])
+    t, res = _run("world_model", "hidden_plain", llm)
+    actions = [(e["action"], e["object"], e["error"]) for e in res.events if e["kind"] == "action"]
+    assert actions == [("search", "cyan_cup", None), ("pack", "blue_cube", None)]
+    assert llm.usage.calls == 2  # the order and the cover question: the rules did the rest
+    assert t.check(res.truth_before, res.truth_after)
+
+
+def test_world_model_clears_what_blocked_the_jaw_and_keeps_it_standing():
+    others = ["green_cube", "blue_cube", "orange_can", "yellow_soap", "purple_box", "cyan_cup"]
+    t, res = _run("world_model", "unblock", Scripted([_order(["red_cube"], others, ["purple_box"])]))
+    actions = [(e["action"], e["object"], e["error"]) for e in res.events if e["kind"] == "action"]
+    assert actions == [("pack", "red_cube", "blocked"), ("clear", "purple_box", None), ("pack", "red_cube", None)]
+    assert t.check(res.truth_before, res.truth_after)
+
+
+def test_world_model_reports_an_item_nothing_could_hide():
+    llm = Scripted([_order(["purple_cube"]), ("say", json.dumps({"covers": []}))])
+    t, res = _run("world_model", "pack_missing", llm)
+    assert [e["action"] for e in res.events if e["kind"] == "action"] == ["report"]
+    assert t.check(res.truth_before, res.truth_after)
+
+
+def test_world_model_llm_policy_picks_each_macro():
+    llm = Scripted([_order(["blue_cube"]),
+                    ("say", json.dumps({"action": "search", "object": "cyan_cup", "reason": "may hide it"})),
+                    ("say", json.dumps({"action": "pack", "object": "blue_cube"})),
+                    ("say", json.dumps({"action": "done"}))])
+    t, res = _run("world_model_llm", "hidden_plain", llm)
+    assert [e["action"] for e in res.events if e["kind"] == "action"] == ["search", "pack"]
+    assert t.check(res.truth_before, res.truth_after)
