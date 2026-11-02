@@ -91,6 +91,8 @@ An agent version becomes a configuration; the platform compares configurations w
 | Recovery | blind retry · diagnose from failure codes + observation, then replan | LERa, MALLVi |
 | Planning | none · upfront · upfront with replanning | LoHoRavens, CoPAL |
 | Skill memory | off · reuse plans that succeeded | ViReSkill, SHAPER (later) |
+| Executor form | tool calls · a program over the skills (`code`) · goal rounds with todo and delegation (`dsh`) | CodeAct, Code-as-Monitor, DeepSeek Harness |
+| Model split | one model · strong planner with a cheap executor (`executor_model`) | Plan-and-Act |
 
 With failures that have causes, each axis has something to win: retry fixes random slip, diagnosis fixes
 occlusion and misplacement, memory with re-observation catches delayed changes, refusal handles
@@ -108,7 +110,9 @@ Each step: probe → environment change → tasks → eval with numbers → engi
    rates per cause with no injection.
 4. **Harness axes** and the ablation experiments.
 5. **Obstacles** (divider, movable obstacle), then **cloth** as an occluder over items (probe press-drag
-   and fold grasps first, `scenarios-plan.md` phase C).
+   and fold grasps first, `scenarios-plan.md` phase C). Started 2026-11-02 with the `clutter` scene: a movable
+   box that blocks the jaw and a rigid cup that hides an item (an occluder before cloth); a scripted blind
+   retry scores 0/10 on both, clearing the way first 10/10 (`scripts/probe_clutter.py`).
 
 ## Later: more scenarios
 
