@@ -8,6 +8,11 @@
 - orchestrator (Gemini Robotics-ER style): one agent that calls the robot and "thinking tools": a planner,
   a verifier that sees facts (scene, reports, failure codes), and a vision check of the camera image. It
   decides itself when to spend those calls.
+- code (CodeAct, Code-as-Monitor, Act-Observe-Rewrite): the model writes one program against the skills, with
+  its own checks; the harness runs it, shows what happened and the scene, and the model rewrites the rest.
+- dsh (DeepSeek Harness, github.com/deepseek-ai/deepseek-harness, 2026): one executor inside a goal that stays
+  active until the model marks it complete or blocked (continuation rounds), a todo list replaced whole on each
+  write, delegation to fresh-context subagents, and compaction of old tool results before each request.
 
 Each solver is `async (harness, robot, tools, goal, scene, res) -> None`, like Harness._solve, and leaves
 `res.final_text` set. Robot calls go through `harness._call`, so step numbers keep matching the episode log.
@@ -16,7 +21,10 @@ Each solver is `async (harness, robot, tools, goal, scene, res) -> None`, like H
 from __future__ import annotations
 
 import base64
+import builtins
 import json
+import math
+import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -295,4 +303,177 @@ async def solve_orchestrator(h: Harness, robot, tools, goal: str, scene: str, re
                                        handlers=handlers)
 
 
-SOLVERS = {"closed_loop": solve_closed_loop, "hierarchical": solve_hierarchical, "orchestrator": solve_orchestrator}
+# ------------------------------------------------------------------------------------------------------ code
+
+CODE_PROMPT = """你控制一台桌面机械臂（MuJoCo 仿真），坐标单位是米。写一段 Python 程序完成任务，harness 会执行它。
+可用的函数（都要 await，都返回 dict）：
+- await get_scene()：{"objects": [{"name", "position": [x, y, z], "in_tray", ...}], "tray": {...}, "gripper": {"holding": bool}}。
+  相机看不到的物体（被挡住、被盖住）不在 objects 里。
+- await pick(name) / await place_in_tray() / await place_at(x, y) / await go_home()：返回 {"ok", "error", "message", "scene"}；
+  ok=false 时 error 是失败码：grasp_missed、blocked（被别的东西挡住）、not_detected（相机没看到）、dropped、unreachable、
+  unknown_object、tray_full、gate_blocked。
+- await report_infeasible(reason)：任务或其中一部分做不到时上报原因。
+- log(text)：记一行说明，执行后你能看到。
+可以用 math、len、range、min、max、sorted 等基本内置函数；不能 import，不能读写文件。
+程序要自己检查返回值和场景（比如放完以后 get_scene 确认物体在箱子里），失败时根据失败码换办法，同一个动作不要重试超过两次。
+只输出一个 ```python 代码块，里面定义 async def main()。"""
+
+MAX_PROGRAMS = 3
+MAX_PROGRAM_CALLS = 40  # robot calls per program: a loop that never ends stops here
+
+
+class ProgramBudget(RuntimeError):
+    pass
+
+
+SAFE_BUILTINS = {n: getattr(builtins, n) for n in (
+    "abs", "all", "any", "bool", "dict", "enumerate", "Exception", "float", "int", "isinstance", "KeyError", "len",
+    "list", "max", "min", "range", "round", "RuntimeError", "set", "sorted", "str", "sum", "tuple", "ValueError",
+    "zip")}
+
+
+def _code_block(text: str) -> str | None:
+    m = re.search(r"```(?:python)?\s*\n(.*?)```", text or "", re.S)
+    return m.group(1) if m else None
+
+
+async def solve_code(h: Harness, robot, tools, goal: str, scene: str, res: RunResult) -> None:
+    """Act-observe-rewrite: up to MAX_PROGRAMS programs; each sees what the previous one did and the scene now.
+
+    The program runs in this process with a reduced set of builtins and no imports. That keeps honest mistakes
+    out, not a determined attacker: run untrusted models in the worker's container."""
+    messages = [{"role": "system", "content": CODE_PROMPT},
+                {"role": "user", "content": f"任务：{goal}\n当前场景：{scene}"}]
+    for attempt in range(1, MAX_PROGRAMS + 1):
+        msg = h.llm_exec.chat(messages)
+        text = msg.content or ""
+        messages.append({"role": "assistant", "content": text})
+        code = _code_block(text)
+        if code is None:
+            if attempt > 1 and "DONE" in text:
+                res.final_text = f"programs: {attempt - 1}, done"
+                return
+            h._log(res, "program", attempt=attempt, code=None, text=text[:300])
+            messages.append({"role": "user", "content": "没有找到 ```python 代码块。只输出一个代码块，定义 async def main()。"})
+            continue
+        h._log(res, "program", attempt=attempt, code=code)
+        calls: list[str] = []
+        notes: list[str] = []
+
+        def robot_fn(name: str, *params: str):
+            async def fn(*args, **kwargs):
+                if len(calls) >= MAX_PROGRAM_CALLS:
+                    raise ProgramBudget(f"more than {MAX_PROGRAM_CALLS} robot calls in one program")
+                payload = {**dict(zip(params, args)), **kwargs}
+                out = await h._call(robot, res, name, payload, by="executor")
+                res.tool_calls += 1
+                d = _parse(out)
+                calls.append(f"{name}({', '.join(f'{v!r}' for v in payload.values())}) -> "
+                             + ("scene" if name == "get_scene" else "ok" if d.get("ok") else f"error {d.get('error')}"))
+                return d
+            return fn
+
+        env = {"__builtins__": SAFE_BUILTINS, "math": math, "log": lambda text: notes.append(str(text)),
+               "get_scene": robot_fn("get_scene"), "pick": robot_fn("pick", "object_name"),
+               "place_in_tray": robot_fn("place_in_tray"), "place_at": robot_fn("place_at", "x", "y"),
+               "go_home": robot_fn("go_home"), "report_infeasible": robot_fn("report_infeasible", "reason")}
+        status, error = "finished", None
+        try:
+            exec(compile(code, f"<program {attempt}>", "exec"), env)
+            await env["main"]()
+        except Exception as e:  # the model's bug or our budget: both go back to the model as facts
+            status, error = "raised", f"{type(e).__name__}: {e}"
+        h._log(res, "program_result", attempt=attempt, status=status, error=error, calls=calls, notes=notes)
+        after = await h._call(robot, res, "get_scene", {})
+        messages.append({"role": "user", "content":
+                         f"程序{'正常结束' if status == 'finished' else '抛出异常：' + str(error)}。\n"
+                         f"调用记录：{'；'.join(calls) or '无'}\n程序的 log：{'；'.join(notes) or '无'}\n最新场景：{after}\n"
+                         "如果任务已经完成（或做不到的部分已经上报），只回答 DONE；否则写一个新程序，只做剩下的部分。"})
+    res.final_text = f"programs: {MAX_PROGRAMS} (budget used)"
+
+
+# ------------------------------------------------------------------------------------------------------- dsh
+
+DSH_NOTE = """
+你在一个"目标"里工作：目标一直是 active，直到你调用 goal_update 把它标成 complete（做完了）或 blocked（做不到）。
+另外三个工具不动机器人：
+- todo_write(todos)：用一个完整列表替换你的待办，每项 {"content", "status": "pending|in_progress|completed"}。
+  多步订单先写待办，做完一项就整体更新一次。
+- delegate(task)：把一个独立的小任务交给一个新的子 agent。它没有你的上下文，只有任务描述和当前场景；返回它的结果。
+- goal_update(phase, message)：phase 是 complete 或 blocked；blocked 时 message 写清楚做不到什么、为什么。"""
+
+DSH_TOOLS = [
+    {"type": "function", "function": {"name": "todo_write", "description": "Replace the whole todo list.",
+     "parameters": {"type": "object", "properties": {"todos": {"type": "array", "items": {"type": "object", "properties": {
+         "content": {"type": "string"}, "status": {"type": "string", "enum": ["pending", "in_progress", "completed"]}},
+         "required": ["content", "status"]}}}, "required": ["todos"]}}},
+    {"type": "function", "function": {"name": "delegate", "description": "Run a self-contained task in a fresh subagent.",
+     "parameters": {"type": "object", "properties": {"task": {"type": "string"}}, "required": ["task"]}}},
+    {"type": "function", "function": {"name": "goal_update", "description": "Mark the goal complete or blocked.",
+     "parameters": {"type": "object", "properties": {"phase": {"type": "string", "enum": ["complete", "blocked"]},
+                                                     "message": {"type": "string"}}, "required": ["phase", "message"]}}},
+]
+MAX_GOAL_ROUNDS = 3
+KEEP_TOOL_RESULTS = 6  # compaction keeps the latest tool results whole and shrinks older ones
+SHRUNK_CHARS = 200
+
+
+async def solve_dsh(h: Harness, robot, tools, goal: str, scene: str, res: RunResult) -> None:
+    from robomcp.agent.harness import EXECUTOR_PROMPT
+
+    state = {"phase": "active", "rounds": 0, "todos": []}
+
+    async def todo_write(args: dict) -> str:
+        state["todos"] = list(args.get("todos") or [])
+        h._log(res, "todo", todos=state["todos"])
+        return "\n".join(f"[{t.get('status')}] {t.get('content')}" for t in state["todos"]) or "(empty)"
+
+    async def delegate(args: dict) -> str:
+        task = str(args.get("task", ""))
+        current = await h._call(robot, res, "get_scene", {})
+        h._log(res, "delegate", task=task, phase="start")
+        sub = [{"role": "system", "content": EXECUTOR_PROMPT + SUB_EXECUTOR_NOTE},
+               {"role": "user", "content": f"任务：{task}\n当前场景：{current}"}]
+        out = await h._executor(robot, tools, sub, res, max_turns=8)
+        h._log(res, "delegate", task=task, phase="end", result=out)
+        return out
+
+    async def goal_update(args: dict) -> str:
+        phase, message = args.get("phase"), str(args.get("message", ""))
+        if phase not in ("complete", "blocked"):
+            return "phase 只能是 complete 或 blocked"
+        state["phase"] = phase
+        h._log(res, "goal", phase=phase, message=message, round=state["rounds"])
+        if phase == "blocked":  # a blocked goal is the harness's report: infeasible orders count only when reported
+            await h._call(robot, res, "report_infeasible", {"reason": message})
+        return f"goal {phase}"
+
+    async def on_done() -> str | None:
+        if state["phase"] != "active" or state["rounds"] >= MAX_GOAL_ROUNDS:
+            return None
+        state["rounds"] += 1
+        h._log(res, "goal", phase="active", round=state["rounds"])
+        return (f"目标还没有标记完成（继续第 {state['rounds']}/{MAX_GOAL_ROUNDS} 轮）。目标：{goal}\n"
+                "继续工作；做完了调用 goal_update(phase=complete)，做不到调用 goal_update(phase=blocked)。")
+
+    def on_step(messages: list[dict]) -> None:
+        tool_idx = [i for i, m in enumerate(messages) if m.get("role") == "tool"]
+        shrunk = 0
+        for i in tool_idx[:-KEEP_TOOL_RESULTS]:
+            content = messages[i]["content"]
+            if len(content) > SHRUNK_CHARS + 40 and not content.endswith("[compacted]"):
+                messages[i] = {**messages[i], "content": content[:SHRUNK_CHARS] + " …[compacted]"}
+                shrunk += 1
+        if shrunk:
+            h._log(res, "compaction", shrunk=shrunk, kept=KEEP_TOOL_RESULTS)
+
+    handlers = {"todo_write": todo_write, "delegate": delegate, "goal_update": goal_update}
+    messages = [{"role": "system", "content": EXECUTOR_PROMPT + DSH_NOTE},
+                {"role": "user", "content": f"目标：{goal}\n当前场景：{scene}"}]
+    final = await h._executor(robot, tools + DSH_TOOLS, messages, res, max_turns=h.max_turns + 10,
+                              on_done=on_done, handlers=handlers, on_step=on_step)
+    res.final_text = f"goal {state['phase']} after {state['rounds']} continuation rounds: {final}"
+
+
+SOLVERS = {"closed_loop": solve_closed_loop, "hierarchical": solve_hierarchical, "orchestrator": solve_orchestrator,
+           "code": solve_code, "dsh": solve_dsh}
