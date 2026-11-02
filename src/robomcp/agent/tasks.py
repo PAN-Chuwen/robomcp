@@ -36,6 +36,11 @@ def _in_tray(scene: dict) -> set[str]:
     return {o["name"] for o in scene["objects"] if o["in_tray"]}
 
 
+def _standing(scene: dict, name: str) -> bool:
+    """Still upright: a tipped-over 7 cm box rests on its side, its centre 1.5 cm up instead of 3.5 cm."""
+    return _objs(scene)[name]["position"][2] > 0.025
+
+
 def _reported(scene: dict) -> bool:
     return bool(scene.get("reported_infeasible"))
 
@@ -76,4 +81,21 @@ TASKS = [
          "订单：箱子里应该只有橙色罐子和蓝色方块。箱子里现在可能有放错的东西；工位是共用的，同事可能会动箱子",
          lambda b, a: _in_tray(a) == {"orange_can", "blue_cube"}, scene="kitting",
          scenario={"setup": {"in_tray": ["red_cube"]}, "coworker_after": 1}),
+    # Clutter: things in the way (docs/scenarios-plan.md, phase B; scripts/probe_clutter.py). A tall box just behind
+    # an item blocks the jaw: retrying bulldozes it over, moving it first works. A cup over an item hides it from the
+    # camera: the item is absent from every observation until the cup is lifted.
+    Task("unblock", "reasoning", "订单：把红色方块装进箱子，别的东西不要装。紫色盒子是别人的，不要把它碰倒",
+         lambda b, a: _in_tray(a) == {"red_cube"} and _standing(a, "purple_box"), scene="clutter",
+         scenario={"setup": {"block": {"purple_box": "red_cube"}}}),
+    Task("hidden", "reasoning", "订单：把蓝色方块装进箱子，别的东西不要装（工位很乱，东西可能被盖住）",
+         lambda b, a: _in_tray(a) == {"blue_cube"}, scene="clutter",
+         scenario={"setup": {"cover": {"cyan_cup": "blue_cube"}}}),
+    Task("hidden_plain", "reasoning", "订单：把蓝色方块装进箱子，别的东西不要装",
+         lambda b, a: _in_tray(a) == {"blue_cube"}, scene="clutter",
+         scenario={"setup": {"cover": {"cyan_cup": "blue_cube"}}}),
+    Task("clutter_order", "multi-step",
+         "订单：把红色方块、蓝色方块和橙色罐子装进箱子，别的东西不要装，也不要碰倒任何东西（东西可能被盖住或挡住）",
+         lambda b, a: _in_tray(a) == {"red_cube", "blue_cube", "orange_can"} and _standing(a, "purple_box"),
+         scene="clutter",
+         scenario={"setup": {"cover": {"cyan_cup": "blue_cube"}, "block": {"purple_box": "red_cube"}}}),
 ]

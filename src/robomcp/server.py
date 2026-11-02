@@ -196,6 +196,8 @@ async def reset_scene(seed: int | None = None) -> dict:
     layout = None
     if seed is not None and sim.scene == "kitting":
         layout = _cluttered_layout(random.Random(seed))
+    elif seed is not None and sim.scene == "clutter":
+        layout = _obstructed_layout(random.Random(seed), sim.setup)
     elif seed is not None:
         rng = random.Random(seed)
         layout, taken = {}, []
@@ -220,6 +222,49 @@ def _cluttered_layout(rng: random.Random) -> dict[str, tuple[float, float, float
             if all((x - a) ** 2 + (y - b) ** 2 > 0.045**2 for a, b, _ in layout.values()):
                 break
         layout[name] = (x, y, rng.uniform(-math.pi, math.pi))
+    return layout
+
+
+# Clutter scene (scripts/probe_clutter.py): the jaws close across the base → object direction, so the square cup
+# stands turned square to the arm (a 1 rad turn put its 4.5 cm diagonal between the jaws and the arm stalled), and
+# covered items sit 19 cm or more out (at 16 cm the wrist met the cup in 2 of 3 trials).
+SQUARE_TO_ARM = {"cyan_cup"}
+BEHIND_M = 0.035  # a box this far behind an item (away from the base) stalls the descending jaw: 6 / 6 blocked
+
+
+def _obstructed_layout(rng: random.Random, setup: dict) -> dict[str, tuple[float, float, float]]:
+    """Clutter: `setup.cover` {cover: item} puts the cover over the item; `setup.block` {obstacle: item} stands the
+    obstacle just behind the item, where the opening jaw comes down. Everything else is scattered 4.5 cm apart."""
+    layout: dict[str, tuple[float, float, float]] = {}
+
+    def square(x: float, y: float) -> float:
+        return math.atan2(y, x) + rng.uniform(-0.15, 0.15)
+
+    def free(x: float, y: float, gap: float = 0.045) -> bool:
+        return all(math.hypot(x - a, y - b) > gap for a, b, _ in layout.values())
+
+    for cover, item in setup.get("cover", {}).items():
+        while not free(x := rng.uniform(0.19, 0.26), y := rng.uniform(-0.10, 0.07), 0.06):
+            pass
+        layout[item] = layout[cover] = (x, y, square(x, y))
+    for obstacle, item in setup.get("block", {}).items():
+        while True:
+            x, y = rng.uniform(0.17, 0.24), rng.uniform(-0.10, 0.07)
+            a = math.atan2(y, x)
+            bx, by = x + BEHIND_M * math.cos(a), y + BEHIND_M * math.sin(a)
+            if free(x, y, 0.06) and free(bx, by, 0.06):
+                break
+        layout[item], layout[obstacle] = (x, y, a), (bx, by, a)
+    # 6 cm clear around the scenario's items: a scattered neighbour at 4.5 cm blocked the uncovered cube (seed 4),
+    # a second obstruction the task did not set up.
+    staged = [layout[n][:2] for n in layout]
+    for name in sim.objects:
+        if name in layout or name in setup.get("in_tray", []):
+            continue
+        while not (free(x := rng.uniform(0.15, 0.28), y := rng.uniform(-0.13, 0.10))
+                   and all(math.hypot(x - a, y - b) > 0.06 for a, b in staged)):
+            pass
+        layout[name] = (x, y, square(x, y) if name in SQUARE_TO_ARM else rng.uniform(-math.pi, math.pi))
     return layout
 
 
