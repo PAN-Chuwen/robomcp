@@ -685,6 +685,46 @@ sim worker 每个 episode 一个进程，环境通过 MCP 对外，外部 agent 
   - harness 表里给基线加 baseline 标签（`efa083b`）。
 - **数据**：web 测试 164 → 165。clutter 任务集页截图：verify 55% 这条线横穿全图，线上方只有 hierarchical v2（95%）、closed_loop v2（75%）、dsh v2（72%）和 code v2（60%）。
 
+### 37. clutter v2 和 world_model：第一次显著胜过基线，也第一次看清过拟合
+
+- **我的问题**："推进继续"
+- **一开始的方案**：环境修了回撤（`08e8400`），hierarchical 改成 v2（第 34 条），然后在同样的 seed 上把 7 种 harness 重跑一遍，和 v1 配对比较。world_model（第 35 条）在 clutter 和 kitting-hard 上各跑一遍。kitting-hard 上同时跑一遍 verify，因为环境变了，旧数据不能直接比。
+- **遇到的问题**：
+  - v2 结果（clutter，20 集，gemini-flash-latest）：
+
+    | harness | v1 | v2 | v2 tokens/集 | v2 对 verify（配对） |
+    |---|---|---|---|---|
+    | hierarchical | 1/20 | **19/20** | 43k | **6:0，McNemar p = 0.031** |
+    | closed_loop | 10/20 | 15/20 | 65k | 2:0，p = 0.5 |
+    | dsh | 10/20 | 15/20 | 101k | 2:0，p = 0.5 |
+    | verify（基线） | 11/20 | 13/20 | 123k | — |
+    | code | 9/20 | 12/20 | 7k | 3:4，p = 1.0 |
+    | bare（基线） | 10/20 | 10/20 | 72k | — |
+    | orchestrator | 9/20 | 8/20 | 52k | 1:6，p = 0.125 |
+
+  - 拆开看：unblock 的提升主要来自环境修复。verify 和 dsh 根本不拿恢复提示，也都从 1–2/5 升到 5/5，所以 v1 的大部分失败是环境把盒子扫倒了。真正拉开差距的是 hidden_plain：只有 hierarchical v2 能做（5/5，因为子任务揭示新物体以后会重新规划），其他都是 0–1/5。
+  - hierarchical v2 唯一的失败：子执行器 8 轮用完时手里还夹着红色方块；下一个子任务一开始就张开夹爪，方块掉到够不着的地方，之后每次都是 unreachable。
+  - world_model 第一轮：
+
+    | | clutter | kitting-hard |
+    |---|---|---|
+    | world_model（规则） | **20/20，0.5k tokens，1.8 次模型调用** | 12/20，0.3k |
+    | world_model_llm | 20/20，2.3k | 11/20，3.1k |
+    | verify（同一环境） | 13/20，123k | **20/20**，103k |
+
+    在 clutter 上满分、在 kitting-hard 上明显不如 verify：这就是过拟合。world_model 是看了 clutter 的失败以后设计的。
+  - kitting-hard 的失败几乎都是宏动作层的 bug，不是推理错误。`unpack` 选的空地在机械臂伸不到的角落（unreachable），物体留在夹爪里，之后每次 pick 都是 already_holding（fix_tote 和 fix_tote_coworker 的失败全是这个原因）。另外一种是同事拿出来的方块落在箱壁外 3 cm，夹爪会碰到箱壁；verify 在这个 seed 上成功，是因为同事丢出方块时桌上剩下的东西不一样，落点跟着变了。
+- **考虑过的方案**：
+  - 只报 clutter 的 20/20：不诚实。设计者看过的场景上的满分，说明不了它能泛化。
+  - 修宏动作层，然后在没见过的 seed 上验证：最后选了这个。修的是通用的问题：失败以后手里还夹着东西就先放下，空地按离底座的距离排序。
+  - 把 world_model 当成"答案"：它把很多操作知识写进了代码（被挡就清障、看不见就掀开盖子找）。这正好回答了"代码里放多少、模型里放多少"，但也说明这个套件在奖励手写的知识，所以必须在别的套件上检验。
+- **最后的方案**：`architectures.py` 的 `put_down` 和 `free_spots`（`ed0087a`）；在 kitting-hard seeds 1–8（5–8 没见过）和 clutter seeds 1–10（6–10 没见过）上重跑，verify 也跑 kitting-hard seeds 5–8 作对照。
+- **数据**：
+  - 上面两张表。
+  - 修复以后离线复现 fix_tote seed 2：第一块空地 unreachable，换第二块成功，这一集成功；56 个测试全过。
+  - 留出 seed 的结果见下一条。
+  - 环境变化提醒：kitting-hard 的旧结果（第 26 条，verify 20/20）是在回撤修复之前跑的；这次 verify 在新环境上也是 20/20。
+
 ## 面试可能问到的
 
 - **为什么不让 LLM 直接控制关节？** 见第 1 条。分层（System 2 规划 + System 1 执行）也是业界主流（Gemini Robotics-ER + VLA、π0.5、GR00T N1）。
