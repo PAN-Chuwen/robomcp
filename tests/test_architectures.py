@@ -194,3 +194,11 @@ def test_world_model_llm_policy_picks_each_macro():
     t, res = _run("world_model_llm", "hidden_plain", llm)
     assert [e["action"] for e in res.events if e["kind"] == "action"] == ["search", "pack"]
     assert t.check(res.truth_before, res.truth_after)
+
+
+def test_upright_ignores_packed_items_whose_height_reads_low_in_the_tote():
+    from robomcp.agent.architectures import _missing
+
+    first = {"objects": [{"name": "orange_can", "position": [0.25, 0.0, 0.025], "in_tray": False}]}
+    packed = {"objects": [{"name": "orange_can", "position": [0.12, 0.2, 0.006], "in_tray": True}]}
+    assert _missing({"in_tray": ["orange_can"], "upright": ["orange_can"]}, packed, first) == []

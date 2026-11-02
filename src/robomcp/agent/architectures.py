@@ -177,8 +177,9 @@ def _missing(expect: dict, scene: dict | None, first: dict | None = None) -> lis
     out += [f"{n} still in the tray" for n in expect.get("not_in_tray", []) if n in in_tray]
     z0 = {o["name"]: o["position"][2] for o in (first or {}).get("objects", [])}
     z = {o["name"]: o["position"][2] for o in scene["objects"]}
+    # Not for packed items: the tote's walls hide part of a can, and its estimated height drops 12 mm in there.
     out += [f"{n} knocked over" for n in expect.get("upright", [])
-            if n in z and n in z0 and z[n] < z0[n] - UPRIGHT_DROP_M]
+            if n in z and n in z0 and n not in in_tray and z[n] < z0[n] - UPRIGHT_DROP_M]
     return out
 
 
@@ -551,7 +552,9 @@ class Belief:
         return name in self.visible and self.seen[name]["in_tray"]
 
     def knocked_over(self, name: str) -> bool:
-        return name in self.visible and self.seen[name]["position"][2] < self.first_z[name] - UPRIGHT_DROP_M
+        v = self.seen.get(name)
+        return (name in self.visible and v is not None and not v["in_tray"]
+                and v["position"][2] < self.first_z[name] - UPRIGHT_DROP_M)
 
     def free_spot(self, avoid: str | None = None) -> tuple[float, float] | None:
         """A table spot 6 cm from everything seen, outside the tote, inside the safety gate."""
