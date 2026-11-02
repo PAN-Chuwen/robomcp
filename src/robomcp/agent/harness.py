@@ -53,8 +53,10 @@ VERIFIER_PROMPT = """你是校验者。对比执行前和执行后的场景，�
 # reobserve: before the executor's "done" is accepted, the harness reads the scene again and hands it back (a
 # closed loop without a verifier call). recovery: "guided" appends what a failure code usually calls for.
 # `harness` picks the architecture: "classic" is the single executor shaped by the axes above;
-# closed_loop / hierarchical / orchestrator are the designs in robomcp.agent.architectures.
-AXES: dict[str, tuple] = {"harness": ("classic", "closed_loop", "hierarchical", "orchestrator"),
+# closed_loop / hierarchical / orchestrator / code / dsh are the designs in robomcp.agent.architectures.
+# executor_model (free, not an axis): a second model for the executor loop; the planner, verifier and reflector
+# stay on the main model (Plan-and-Act: a strong planner over a cheap executor).
+AXES: dict[str, tuple] = {"harness": ("classic", "closed_loop", "hierarchical", "orchestrator", "code", "dsh"),
                           "planning": ("none", "upfront"), "verification": ("none", "end"),
                           "reobserve": (False, True), "recovery": ("free", "guided")}
 _CLASSIC = {"harness": "classic", "planning": "none", "verification": "none", "reobserve": False,
@@ -66,6 +68,8 @@ PRESETS = {
     "closed_loop": {**_CLASSIC, "harness": "closed_loop", "recovery": "guided"},  # looks again itself (on_done)
     "hierarchical": {**_CLASSIC, "harness": "hierarchical", "recovery": "guided"},
     "orchestrator": {**_CLASSIC, "harness": "orchestrator", "recovery": "guided"},
+    "code": {**_CLASSIC, "harness": "code"},  # failure codes reach the program as return values, not hints
+    "dsh": {**_CLASSIC, "harness": "dsh"},  # DeepSeek Harness's loop shape; it gives no recovery hints either
 }
 MAX_REOBSERVE = 2
 RECOVERY_HINTS = {
@@ -92,6 +96,10 @@ def harness_config(config: dict | None = None) -> dict:
             if value not in AXES[axis]:
                 raise ValueError(f"{axis} must be one of {AXES[axis]}")
             out[axis] = value
+    if config.get("executor_model"):
+        if not isinstance(config["executor_model"], str):
+            raise ValueError("executor_model must be a model name")
+        out["executor_model"] = config["executor_model"]
     return out
 
 
@@ -166,6 +174,11 @@ class Harness:
         self.scene = scene  # robomcp.sim.SCENES
         self.scenario = scenario or {}  # the task's environment scenario (robomcp.agent.tasks.Task.scenario)
         self.llm = llm or LLM()  # injectable: the platform worker and tests pass their own client
+        # The executor loop's model: the main one, or `executor_model` sharing its usage counter (tokens add up).
+        self.llm_exec = self.llm
+        if self.config.get("executor_model"):
+            self.llm_exec = LLM(model=self.config["executor_model"])
+            self.llm_exec.usage = self.llm.usage
         self.trace_dir = trace_dir
 
     # ------------------------------------------------------------------ utils
@@ -243,14 +256,18 @@ class Harness:
         return result if raw else out
 
     async def _executor(self, robot: Client, tools: list[dict], messages: list[dict], res: RunResult,
-                        max_turns: int | None = None, on_result=None, on_done=None, handlers=None) -> str:
+                        max_turns: int | None = None, on_result=None, on_done=None, handlers=None,
+                        on_step=None) -> str:
         """The tool-calling loop. Hooks for the architectures: on_result(name, args, out) -> text appended to the
         tool result; on_done() -> a message that sends the executor back to work, or None to accept "done";
-        handlers: {tool name: async (args) -> str} for tools the harness answers itself (not robot calls)."""
+        handlers: {tool name: async (args) -> str} for tools the harness answers itself (not robot calls);
+        on_step(messages) before every model request, which may rewrite the messages in place (compaction)."""
         reobserved, acted = 0, False
         handlers = handlers or {}
         for _ in range(max_turns or self.max_turns):
-            msg = self.llm.chat(messages, tools)
+            if on_step:
+                on_step(messages)
+            msg = self.llm_exec.chat(messages, tools)
             messages.append(msg.model_dump(exclude_none=True))
             if not msg.tool_calls:
                 self._log(res, "say", text=msg.content)
