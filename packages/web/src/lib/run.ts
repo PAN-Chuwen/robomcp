@@ -48,6 +48,8 @@ export interface StartEvent {
 export interface Expect {
   in_tray: string[];
   not_in_tray: string[];
+  /** Objects that must stay standing (checked against their first observed height); empty in older traces. */
+  upright: string[];
 }
 export interface PlanEvent {
   kind: "plan";
@@ -202,7 +204,10 @@ const num = (v: unknown): number | null => (typeof v === "number" && Number.isFi
 const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
 const args = (v: unknown): Args => (isObj(v) ? v : {});
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
-const expectOf = (v: unknown): Expect => (isObj(v) ? { in_tray: strings(v.in_tray), not_in_tray: strings(v.not_in_tray) } : { in_tray: [], not_in_tray: [] });
+const expectOf = (v: unknown): Expect =>
+  isObj(v)
+    ? { in_tray: strings(v.in_tray), not_in_tray: strings(v.not_in_tray), upright: strings(v.upright) }
+    : { in_tray: [], not_in_tray: [], upright: [] };
 
 function planOf(v: unknown): PlanEvent["plan"] {
   if (!isObj(v)) return {};

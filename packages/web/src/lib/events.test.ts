@@ -148,3 +148,13 @@ describe("code and dsh events", () => {
     });
   });
 });
+
+describe("upright postconditions", () => {
+  it("shows objects that must stay standing, and parses traces without them", () => {
+    const e = toTraceEvent({ kind: "subtask", goal: "move the box, then pack red", attempt: 1,
+      expect: { in_tray: ["red_cube"], not_in_tray: [], upright: ["purple_box"] } });
+    expect(describeEvent(e).chips).toEqual(["in tote: red_cube", "standing: purple_box"]);
+    const old = toTraceEvent({ kind: "subtask", goal: "g", attempt: 1, expect: { in_tray: ["a"], not_in_tray: [] } });
+    expect(old.kind === "subtask" && old.expect.upright).toEqual([]);
+  });
+});

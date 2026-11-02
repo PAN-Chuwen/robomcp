@@ -31,6 +31,7 @@ export function expectChips(e: Expect): string[] {
   const out: string[] = [];
   if (e.in_tray.length) out.push(`in tote: ${e.in_tray.join(", ")}`);
   if (e.not_in_tray.length) out.push(`not in tote: ${e.not_in_tray.join(", ")}`);
+  if (e.upright.length) out.push(`standing: ${e.upright.join(", ")}`);
   return out;
 }
 
