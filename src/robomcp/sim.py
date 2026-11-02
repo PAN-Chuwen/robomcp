@@ -46,7 +46,7 @@ TRAY_NAME = "tray"
 RELEASE_GAP = 0.003
 # Placement slots inside the tray, as fractions of its inner half-width (0.018 m in the 8 cm tray).
 TRAY_SLOTS = [(0.45, 0.45), (-0.45, -0.45), (0.45, -0.45), (-0.45, 0.45)]
-SCENES = {"tabletop": "scene.xml", "kitting": "kitting.xml"}
+SCENES = {"tabletop": "scene.xml", "kitting": "kitting.xml", "clutter": "clutter.xml"}
 POSE_EVERY = 8  # physics steps between pose frames: 25 Hz at the 5 ms timestep
 # A joint that ends a move this far from its target was stopped by something. Free moves end within
 # 0.0007 rad, scraping a wall 0.0023 rad, a blocked approach 0.22-0.44 rad short.
@@ -180,25 +180,32 @@ class TabletopSim:
         x, y, z = (round(float(v), 4) for v in p)
         return ObjectState(name, (x, y, z), in_tray, bool(p[2] > resting_z + 0.018 and not in_tray))
 
+    def _extent(self, name: str) -> tuple[float, float]:
+        """Half-width (widest horizontal reach from the body origin) and half-height of an object, over all its
+        geoms: a cup is a top plate and four walls, so its first geom alone is a 3 mm plate."""
+        half_w = half_h = 0.0
+        for g in np.flatnonzero(self.model.geom_bodyid == self.model.body(name).id):
+            size, kind, pos = self.model.geom_size[g], int(self.model.geom_type[g]), self.model.geom_pos[g]
+            if kind == mujoco.mjtGeom.mjGEOM_BOX.value:  # compare as ints, not enums
+                w, h = max(abs(pos[0]) + size[0], abs(pos[1]) + size[1]), size[2]
+            elif kind == mujoco.mjtGeom.mjGEOM_CYLINDER.value:
+                w, h = float(np.hypot(pos[0], pos[1])) + size[0], size[1]
+            elif kind == mujoco.mjtGeom.mjGEOM_CAPSULE.value:
+                w, h = float(np.hypot(pos[0], pos[1])) + size[0], size[1] + size[0]
+            else:
+                w, h = float(np.hypot(pos[0], pos[1])) + size[0], size[0]
+            half_w, half_h = max(half_w, float(w)), max(half_h, abs(float(pos[2])) + float(h))
+        return half_w, half_h
+
     def pre_grasp_opening(self, name: str) -> float:
         """Gripper joint angle that opens the jaws to the object's widest horizontal extent plus a margin."""
-        g = int(np.flatnonzero(self.model.geom_bodyid == self.model.body(name).id)[0])
-        size, kind = self.model.geom_size[g], int(self.model.geom_type[g])
-        width = 2 * float(max(size[0], size[1]) if kind == mujoco.mjtGeom.mjGEOM_BOX.value else size[0])
+        width = 2 * self._extent(name)[0]
         q = GRIPPER_CLOSED + (width + GRASP_MARGIN_M - 0.004) / 0.096 * (GRIPPER_OPEN - GRIPPER_CLOSED)
         return float(np.clip(q, GRIPPER_RELEASE, GRIPPER_OPEN))
 
     def half_height(self, name: str) -> float:
         """Resting height of an object's centre above its support, from its geometry (box, cylinder, sphere)."""
-        g = int(np.flatnonzero(self.model.geom_bodyid == self.model.body(name).id)[0])
-        size, kind = self.model.geom_size[g], int(self.model.geom_type[g])  # compare as ints, not enums
-        if kind == mujoco.mjtGeom.mjGEOM_BOX.value:
-            return float(size[2])
-        if kind == mujoco.mjtGeom.mjGEOM_CYLINDER.value:
-            return float(size[1])
-        if kind == mujoco.mjtGeom.mjGEOM_CAPSULE.value:
-            return float(size[1] + size[0])
-        return float(size[0])
+        return self._extent(name)[1]
 
     def object_state(self, name: str) -> ObjectState:
         """Ground truth. For scoring and failure injection only; skills act on perceived_state."""
