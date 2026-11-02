@@ -559,16 +559,19 @@ class Belief:
 
     holding: bool = False
 
-    def free_spots(self, avoid: str | None = None) -> list[tuple[float, float]]:
-        """Table spots 6 cm from everything seen, outside the tote, nearest the base first: the far corners of the
-        gate box are out of reach at hover height (place_at to (0.30, -0.16) came back unreachable)."""
+    def free_spots(self) -> list[tuple[float, float]]:
+        """Table spots 6 cm from everything seen, outside the tote, emptiest first; put_down moves on to the next one
+        when a spot is out of reach ((0.30, -0.16) came back unreachable). Every seen position counts, the moved object's
+        own too: a cover's old spot is where the item it hid still stands, unseen (a cup set down 3 cm from the cube
+        it had covered blocked the cube's pick). Emptiest first, not nearest the base: things set down near the work
+        area got in the way again (a box moved aside and knocked over later)."""
         tx, ty = (self.tray.get("position") or (0.12, 0.2, 0))[:2]
         half = (self.tray.get("size_m") or 0.144) / 2 + 0.03
-        pts = [v["position"][:2] for n, v in self.seen.items() if n != avoid]
-        spots = [(x, y) for x in (0.15, 0.18, 0.21, 0.24, 0.27) for y in (-0.16, -0.12, -0.08, -0.04, 0.0, 0.04)
-                 if not (abs(x - tx) < half and abs(y - ty) < half) and all(math.dist((x, y), p) > 0.06 for p in pts)
-                 and 0.14 <= math.hypot(x, y) <= 0.27]
-        return sorted(spots, key=lambda q: math.hypot(*q))
+        pts = [v["position"][:2] for v in self.seen.values()]
+        clearance = {(x, y): min((math.dist((x, y), p) for p in pts), default=1.0)
+                     for x in (0.15, 0.18, 0.21, 0.24, 0.27, 0.30) for y in (-0.18, -0.14, -0.10, -0.06, -0.02, 0.02, 0.06)
+                     if not (abs(x - tx) < half and abs(y - ty) < half) and 0.14 <= math.hypot(x, y) <= 0.32}
+        return sorted((q for q, c in clearance.items() if c > 0.06), key=lambda q: -clearance[q])
 
     def summary(self, goal: dict) -> str:
         rows = [f"{n}: {'箱中' if v['in_tray'] else '桌上'} ({v['position'][0]:.3f}, {v['position'][1]:.3f})"
@@ -606,11 +609,11 @@ async def solve_world_model(h: Harness, robot, tools, goal: str, scene: str, res
     async def look() -> None:
         observe(await h._call(robot, res, "get_scene", {}))
 
-    async def put_down(avoid: str | None) -> str | None:
+    async def put_down() -> str | None:
         """Set the held object on the first free spot that works; a failed place leaves it in the gripper, and every
         pick after that failed with already_holding (kitting-hard fix_tote: 3 / 4 lost this way)."""
         err = "no_free_spot"
-        for x, y in belief.free_spots(avoid=avoid)[:3]:
+        for x, y in belief.free_spots()[:3]:
             r = await act("place_at", {"x": x, "y": y})
             if r.get("ok"):
                 return None
@@ -624,7 +627,7 @@ async def solve_world_model(h: Harness, robot, tools, goal: str, scene: str, res
         r = await act("pick", {"object_name": x})
         if not r.get("ok"):
             return r.get("error") or "unknown"
-        return await put_down(x)
+        return await put_down()
 
     async def run_macro(action: str, x: str, reason: str = "") -> str | None:
         """Execute one macro; returns its failure code (None when its effect holds in the next observation)."""
@@ -698,7 +701,7 @@ async def solve_world_model(h: Harness, robot, tools, goal: str, scene: str, res
     last = None
     for _ in range(MAX_WM_ACTIONS):
         if belief.holding:  # whatever a failed macro left in the gripper goes down before anything else
-            err = await put_down(None)
+            err = await put_down()
             await look()
             h._log(res, "action", action="put_down", object="", error=err, reason="the gripper still held something")
             if belief.holding:
