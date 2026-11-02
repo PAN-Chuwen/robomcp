@@ -670,6 +670,21 @@ sim worker 每个 episode 一个进程，环境通过 MCP 对外，外部 agent 
   - 回撤补丁：盒子被碰倒 7/10 → 0/10；51 个测试全过。
   - v2 复跑进行中（hierarchical 目前 7/7，v1 是 1/20）。world_model 在 clutter 和 kitting-hard 上的完整结果，等 v2 跑完再补。
 
+### 36. 基线不当参赛者：bare / verify 画成参考线
+
+- **我的问题**："feels like the verify / bare are too basic"
+- **一开始的方案**：任务集页面把所有 harness 一视同仁，每个都是可靠性-成本图上的一个点，在表格里也排在一起。
+- **遇到的问题**：bare 和 verify 不是候选方案，是用来衡量别人的尺子。跟其他点混在一起时，眼睛会把它们当成对手，而不是"要超过的线"。可是又不能删：clutter 第一轮里，verify 11/20 和复杂架构打平，正是这个对比说明了那一轮的复杂设计没有起作用。
+- **考虑过的方案**：
+  - 从页面上去掉：会丢掉下限，每个复杂 harness 看起来都不错。
+  - 按 agent 版本的名字来认基线：名字是用户随便起的，不可靠。
+  - 按配置认：`mode` 是 bare 或 verify，并且除了运行上限（model、max_turns、max_verify）之外没有打开别的选项。最后选了这个。打开了 reobserve 的 bare 已经是一个设计，不算基线。
+- **最后的方案**：
+  - `suites.ts` 的 `isBaseline`，以及 `HarnessRow.baseline`。
+  - `CostChart`：基线画成虚线空心点；最好的基线画成一条横穿全图的虚线，标注"best baseline"。
+  - harness 表里给基线加 baseline 标签（`efa083b`）。
+- **数据**：web 测试 164 → 165。clutter 任务集页截图：verify 55% 这条线横穿全图，线上方只有 hierarchical v2（95%）、closed_loop v2（75%）、dsh v2（72%）和 code v2（60%）。
+
 ## 面试可能问到的
 
 - **为什么不让 LLM 直接控制关节？** 见第 1 条。分层（System 2 规划 + System 1 执行）也是业界主流（Gemini Robotics-ER + VLA、π0.5、GR00T N1）。
