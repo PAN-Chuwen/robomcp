@@ -30,6 +30,7 @@ describe("objectColour", () => {
   it("colours by the first word of the name", () => {
     expect(objectColour("red_cube")).toBe("#e5534b");
     expect(objectColour("Blue cube")).toBe("#539bf5");
+    expect(objectColour("cyan_cup")).toBe("#39c5cf");
     expect(objectColour("mystery")).toBe("#8b949e");
   });
 });

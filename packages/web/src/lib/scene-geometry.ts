@@ -40,6 +40,7 @@ const COLOURS: Record<string, string> = {
   yellow: "#d4b13b",
   orange: "#e0823d",
   purple: "#a371f7",
+  cyan: "#39c5cf",
   white: "#d0d7de",
   black: "#545d68",
 };
