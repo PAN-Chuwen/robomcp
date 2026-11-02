@@ -127,6 +127,27 @@ export interface CompactionEvent {
   shrunk: number;
   kept: number | null;
 }
+/** world_model harness: the order as the parser read it. */
+export interface OrderEvent {
+  kind: "order";
+  pack: string[];
+  keep_out: string[];
+  upright: string[];
+}
+/** world_model harness: one macro (pack / clear / unpack / search / report) and the failure code it ended with. */
+export interface ActionEvent {
+  kind: "action";
+  action: string;
+  object: string;
+  error: string | null;
+  reason: string | null;
+}
+/** world_model harness: an item the order needs that nobody has seen, and what the model thinks could hide it. */
+export interface HypothesisEvent {
+  kind: "hypothesis";
+  item: string;
+  covers: string[];
+}
 export interface ReobserveEvent {
   kind: "reobserve";
   round: number | null;
@@ -185,6 +206,9 @@ export type TraceEvent =
   | ReflectEvent
   | ThinkEvent
   | ReobserveEvent
+  | OrderEvent
+  | ActionEvent
+  | HypothesisEvent
   | ProgramEvent
   | ProgramResultEvent
   | TodoEvent
@@ -258,6 +282,14 @@ export function toTraceEvent(r: unknown): TraceEvent {
     }
     case "think":
       return { kind: "think", tool: str(r.tool) ?? "?", question: str(r.question) ?? "", answer: str(r.answer) ?? "" };
+    case "order": {
+      const o = isObj(r.order) ? r.order : {};
+      return { kind: "order", pack: strings(o.pack), keep_out: strings(o.keep_out), upright: strings(o.upright) };
+    }
+    case "action":
+      return { kind: "action", action: str(r.action) ?? "?", object: str(r.object) ?? "", error: str(r.error), reason: str(r.reason) };
+    case "hypothesis":
+      return { kind: "hypothesis", item: str(r.item) ?? "?", covers: strings(r.covers) };
     case "program":
       return { kind: "program", attempt: num(r.attempt) ?? 1, code: str(r.code) };
     case "program_result":

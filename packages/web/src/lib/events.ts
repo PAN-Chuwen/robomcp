@@ -126,6 +126,25 @@ export function describeEvent(e: TraceEvent): EventView {
       else if (e.changes.length === 0) v.body = "nothing changed: done accepted";
       else v.items = e.changes;
       break;
+    case "order":
+      v.label = "order parsed";
+      v.tone = "model";
+      v.chips = [
+        e.pack.length ? `pack: ${e.pack.join(", ")}` : null,
+        e.keep_out.length ? `keep out: ${e.keep_out.join(", ")}` : null,
+        e.upright.length ? `standing: ${e.upright.join(", ")}` : null,
+      ].filter((x): x is string => !!x);
+      break;
+    case "action":
+      v.label = `${e.action}${e.object ? ` · ${e.object}` : ""}${e.error ? ` · ${e.error}` : ""}`;
+      v.tone = e.error ? "fail" : e.action === "report" ? "think" : "harness";
+      v.body = e.reason;
+      break;
+    case "hypothesis":
+      v.label = `hypothesis · ${e.item} unseen`;
+      v.tone = "think";
+      v.body = e.covers.length ? `could be under: ${e.covers.join(" → ")}` : "nothing seen could hide it";
+      break;
     case "program":
       v.label = `program ${e.attempt}`;
       v.tone = "model";

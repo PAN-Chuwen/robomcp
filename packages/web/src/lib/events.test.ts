@@ -158,3 +158,16 @@ describe("upright postconditions", () => {
     expect(old.kind === "subtask" && old.expect.upright).toEqual([]);
   });
 });
+
+describe("world_model events", () => {
+  it("shows the parsed order, each macro with its outcome, and hypotheses about unseen items", () => {
+    expect(describeEvent(toTraceEvent({ kind: "order", order: { pack: ["blue_cube"], keep_out: ["red_cube"], upright: [] } })))
+      .toMatchObject({ label: "order parsed", chips: ["pack: blue_cube", "keep out: red_cube"] });
+    expect(describeEvent(toTraceEvent({ kind: "action", action: "pack", object: "red_cube", error: "blocked", reason: "on the order" })))
+      .toMatchObject({ label: "pack · red_cube · blocked", tone: "fail", body: "on the order" });
+    expect(describeEvent(toTraceEvent({ kind: "action", action: "clear", object: "purple_box", error: null, reason: null })))
+      .toMatchObject({ label: "clear · purple_box", tone: "harness" });
+    expect(describeEvent(toTraceEvent({ kind: "hypothesis", item: "blue_cube", covers: ["cyan_cup", "purple_box"] })).body)
+      .toBe("could be under: cyan_cup → purple_box");
+  });
+});
