@@ -1,6 +1,6 @@
 # RoboMCP
 
-An SO-101 robot arm in MuJoCo, exposed to LLM agents as MCP tools; six hand-written agent harnesses; and an
+An SO-101 robot arm in MuJoCo, exposed to LLM agents as MCP tools; nine hand-written agent harnesses; and an
 eval platform (queue, workers, statistics, 3D replay) that measures which harness design is worth its tokens.
 
 让大模型 Agent 通过 MCP 操作物理仿真里的机械臂，并用一个评测平台回答："哪种 harness 设计值得它花的 token？"
@@ -10,14 +10,15 @@ eval platform (queue, workers, statistics, 3D replay) that measures which harnes
                  │ suites · reliability vs cost · 3D race │   browser never calls the API (BFF)
                  └───────────────────┬────────────────────┘
                                      │
-   API (FastAPI) ── Postgres queue ── workers ── harness (bare | verify | plan |
-        │              MinIO artifacts │          closed_loop | hierarchical | orchestrator)
+   API (FastAPI) ── Postgres queue ── workers ── harness (bare | verify | plan | closed_loop |
+        │              MinIO artifacts │          hierarchical | orchestrator | code | dsh | world_model)
         │                              │                 │  MCP (stdio)
         │                              │                 ▼
         └── experiments = suite × agent version × seeds   server.py  12 tools, writes the episode log
                                                           ▼
                                        sim.py   skills → IK (mink) → MuJoCo; top RGB-D camera perception
                                                 tabletop (3 cubes, tray) | kitting (cubes, can, soap, tote)
+                                                | clutter (kitting + a tall box and an upside-down cup)
 ```
 
 ## What is in here
@@ -38,13 +39,17 @@ eval platform (queue, workers, statistics, 3D replay) that measures which harnes
 - **Scenes** (`model/`)
   - The tabletop scene: three cubes and a tray.
   - A kitting scene: orders are packed into a walled tote, among the items a can and a bar of soap that cannot be lifted.
-  - Task scenarios: a wrong item already sitting in the tote, or a co-worker who unpacks one item.
+  - A clutter scene: the kitting items plus a tall box that can stand behind an item and block the jaw, and an upside-down cup that can hide an item from the camera.
+  - Task scenarios: a wrong item already sitting in the tote, a co-worker who unpacks one item, a box in the way, or a cup over the target.
 - **Harnesses** (`agent/harness.py`, `agent/architectures.py`)
   - `bare`, `verify` and `plan` are presets over four axes: planning, verification, reobserve-before-done, and guided recovery.
   - Three further architectures:
     - `closed_loop`: a world state, code checks after each skill, and change feedback to the model;
     - `hierarchical`: subtasks with postconditions that code checks, a reflector that diagnoses failures, and replanning of only the rest of the plan;
-    - `orchestrator`: the agent calls "thinking tools" itself (planner, a verifier that sees facts, and a vision check of the camera image).
+    - `orchestrator`: the agent calls "thinking tools" itself (planner, a verifier that sees facts, and a vision check of the camera image);
+    - `code`: CodeAct style; the model writes one async Python program against the robot tools, sees its log and exception, and may rewrite it;
+    - `dsh`: an inference-time reproduction of DeepSeek Harness: goal rounds, a todo list, delegation to a sub-agent, and compaction of old tool results;
+    - `world_model`: task-and-motion-planning style; the model only parses the order into a goal, a belief of where things are and macros (pack, clear, search, unpack, report) are code, and a rule policy (or, in `world_model_llm`, the model) picks the next macro.
 - **Platform** (`packages/platform`)
   - Orgs, projects, immutable suite and agent versions.
   - A Postgres job queue with fair share across orgs and heartbeats.
@@ -98,6 +103,40 @@ In those two failures:
 - **Hierarchical costs less than half of verify's tokens** (38k vs 83k): each subtask runs in a short, fresh context, and code checks the postconditions instead of an LLM.
 - **The rates overlap** at n = 20, so this run does not separate the reliable harnesses.
 - **The orchestrator is the most expensive harness here and not the most reliable.** It calls its thinking tools about twice per episode, and the vision check costs the most. The first run errored on 5 episodes because the vision tool read the MCP field `mimeType`, but SDK v2 names it `mime_type`. The row above is the rerun after that fix.
+
+**5. Clutter (box in the way, cup over the target), 4 tasks × 5 seeds**
+
+| Harness | Success | Tokens / episode |
+|---|---|---|
+| **hierarchical** | **19/20** | 43k |
+| closed-loop | 15/20 | 65k |
+| dsh | 15/20 | 101k |
+| verify | 13/20 | 123k |
+| code | 12/20 | 7k |
+| bare | 10/20 | 72k |
+| orchestrator | 8/20 | 52k |
+
+Hierarchical vs verify, paired: 6 to 0, p = 0.031. The task that separates them is `hidden_plain`: the order names
+an item that sits under the cup, and the prompt does not say it might be hidden. Only hierarchical lifts the cup
+to look (5/5); the others report the item as missing.
+
+**6. Fresh seeds, code frozen first.** `world_model` was designed after seeing the clutter results, and each fix
+was checked on seeds already seen. So the code was frozen (`e58b7d3`) and compared once on seeds no run had used.
+
+| Suite | Harness | Success | Tokens / episode | Paired vs verify |
+|---|---|---|---|---|
+| clutter, seeds 11–20 (40) | **world_model** | **38/40** | **0.45k** | 12 to 1, p = 0.003 |
+| | world_model_llm | 37/40 | 2.6k | 12 to 2, p = 0.013 |
+| | hierarchical | 37/40 | 48k | 11 to 1, p = 0.006 |
+| | verify | 27/40 | 94k | — |
+| kitting-hard, seeds 9–12 (20) | **world_model** | **18/20** | **0.29k** | 1 to 1, p = 1 |
+| | world_model_llm | 18/20 | 2.5k | 0 to 0, p = 1 |
+| | verify | 18/20 | 149k | — |
+| | hierarchical | 17/20 | 72k | 2 to 3, p = 1 |
+
+- **On clutter, the gap comes almost entirely from `hidden_plain`**, where verify scores 0/10. Without that task, verify scores 27/30 and world_model 29/30.
+- **On kitting-hard, a task suite that existed before world_model, it ties verify** with about 500× fewer prompt tokens: the model is asked to read the order, and code does the rest.
+- **Most remaining failures share a seed across harnesses**: hidden seed 18 (a box stands next to the cup and blocks every pick) and clutter_order seed 11. That points at the scene generator, which has no reachability or clearance check yet. Those seeds were kept in.
 
 Caveats: one model, small samples, synthetic scenes. Treat these numbers as a direction, not a benchmark.
 
