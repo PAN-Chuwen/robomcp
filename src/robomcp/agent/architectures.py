@@ -543,6 +543,7 @@ class Belief:
 
     def update(self, scene: dict, step: int) -> None:
         self.tray = scene.get("tray", self.tray)
+        self.holding = bool(scene.get("gripper", {}).get("holding"))
         self.visible = {o["name"] for o in scene["objects"]}
         for o in scene["objects"]:
             self.seen[o["name"]] = {"position": o["position"], "in_tray": o["in_tray"], "step": step}
@@ -556,18 +557,18 @@ class Belief:
         return (name in self.visible and v is not None and not v["in_tray"]
                 and v["position"][2] < self.first_z[name] - UPRIGHT_DROP_M)
 
-    def free_spot(self, avoid: str | None = None) -> tuple[float, float] | None:
-        """A table spot 6 cm from everything seen, outside the tote, inside the safety gate."""
+    holding: bool = False
+
+    def free_spots(self, avoid: str | None = None) -> list[tuple[float, float]]:
+        """Table spots 6 cm from everything seen, outside the tote, nearest the base first: the far corners of the
+        gate box are out of reach at hover height (place_at to (0.30, -0.16) came back unreachable)."""
         tx, ty = (self.tray.get("position") or (0.12, 0.2, 0))[:2]
         half = (self.tray.get("size_m") or 0.144) / 2 + 0.03
         pts = [v["position"][:2] for n, v in self.seen.items() if n != avoid]
-        for x in (0.30, 0.27, 0.24, 0.21, 0.18):
-            for y in (-0.16, -0.12, -0.08, -0.04, 0.0, 0.04):
-                if abs(x - tx) < half and abs(y - ty) < half:
-                    continue
-                if all(math.dist((x, y), p) > 0.06 for p in pts):
-                    return x, y
-        return None
+        spots = [(x, y) for x in (0.15, 0.18, 0.21, 0.24, 0.27) for y in (-0.16, -0.12, -0.08, -0.04, 0.0, 0.04)
+                 if not (abs(x - tx) < half and abs(y - ty) < half) and all(math.dist((x, y), p) > 0.06 for p in pts)
+                 and 0.14 <= math.hypot(x, y) <= 0.27]
+        return sorted(spots, key=lambda q: math.hypot(*q))
 
     def summary(self, goal: dict) -> str:
         rows = [f"{n}: {'箱中' if v['in_tray'] else '桌上'} ({v['position'][0]:.3f}, {v['position'][1]:.3f})"
@@ -605,16 +606,25 @@ async def solve_world_model(h: Harness, robot, tools, goal: str, scene: str, res
     async def look() -> None:
         observe(await h._call(robot, res, "get_scene", {}))
 
+    async def put_down(avoid: str | None) -> str | None:
+        """Set the held object on the first free spot that works; a failed place leaves it in the gripper, and every
+        pick after that failed with already_holding (kitting-hard fix_tote: 3 / 4 lost this way)."""
+        err = "no_free_spot"
+        for x, y in belief.free_spots(avoid=avoid)[:3]:
+            r = await act("place_at", {"x": x, "y": y})
+            if r.get("ok"):
+                return None
+            err = r.get("error") or "unknown"
+            if err not in ("unreachable", "gate_blocked", "blocked"):
+                break
+        return err
+
     async def move_aside(x: str) -> str | None:
         """pick x and put it on a free spot; the failure code, or None."""
         r = await act("pick", {"object_name": x})
         if not r.get("ok"):
             return r.get("error") or "unknown"
-        spot = belief.free_spot(avoid=x)
-        if spot is None:
-            return "no_free_spot"
-        r = await act("place_at", {"x": spot[0], "y": spot[1]})
-        return None if r.get("ok") else (r.get("error") or "unknown")
+        return await put_down(x)
 
     async def run_macro(action: str, x: str, reason: str = "") -> str | None:
         """Execute one macro; returns its failure code (None when its effect holds in the next observation)."""
@@ -687,6 +697,12 @@ async def solve_world_model(h: Harness, robot, tools, goal: str, scene: str, res
     policy = next_by_model if h.config.get("policy") == "llm" else next_by_rules
     last = None
     for _ in range(MAX_WM_ACTIONS):
+        if belief.holding:  # whatever a failed macro left in the gripper goes down before anything else
+            err = await put_down(None)
+            await look()
+            h._log(res, "action", action="put_down", object="", error=err, reason="the gripper still held something")
+            if belief.holding:
+                break
         action, x, reason = policy(last)
         if action == "done":
             break
