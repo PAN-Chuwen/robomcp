@@ -64,7 +64,7 @@ export default async function SuitePage({ params, searchParams }: PageProps<"/pr
   const points: CostChartPoint[] = rows
     .filter((r) => r.rate !== null && r.meanTokens !== null)
     .map((r) => ({
-      id: r.id, x: r.meanTokens!, rate: r.rate!, lo: r.lo, hi: r.hi, label: label(r.id),
+      id: r.id, x: r.meanTokens!, rate: r.rate!, lo: r.lo, hi: r.hi, label: label(r.id), baseline: r.baseline,
       title: `${label(r.id)}: ${pct(r.rate)} (95% CI ${pct(r.lo)}–${pct(r.hi)}) at ${formatTokens(r.meanTokens)} tokens per episode`,
     }));
   const front = paretoFront(points);
@@ -183,6 +183,7 @@ export default async function SuitePage({ params, searchParams }: PageProps<"/pr
                         <StatusDot status={r.status} />
                         <Link href={`/experiments/${r.id}`} className="truncate font-medium hover:underline" title={r.name}>{label(r.id)}</Link>
                         {front.has(r.id) && <span className="rounded bg-accent-soft px-1 text-[10.5px] font-medium text-accent">front</span>}
+                        {r.baseline && <span className="rounded border border-dashed border-line-strong px-1 text-[10.5px] text-muted" title="a plain bare / verify preset: what other harnesses must beat">baseline</span>}
                         {pointNo.has(r.id) && (
                           <span className="ml-auto shrink-0 font-mono text-[10.5px] text-faint" title="point number in the reliability vs cost chart">#{pointNo.get(r.id)}</span>
                         )}

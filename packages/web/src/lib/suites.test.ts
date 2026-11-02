@@ -10,6 +10,7 @@ import {
   groupBySuite,
   harnessRow,
   interestingSeed,
+  isBaseline,
   layoutLabels,
   niceTicks,
   paretoFront,
@@ -230,5 +231,15 @@ describe("run labels and label layout", () => {
     // marks outside the label's span do not move it
     const [kept] = layoutLabels([{ cx: 10, cy: 0 }], 100, { gap: 7, width: 40, obstacles: [{ cx: 80, cy: 0 }], mark: [3, 4] });
     expect(kept.y).toBe(4);
+  });
+});
+
+describe("baselines", () => {
+  it("are the plain bare and verify presets, with nothing switched on but run limits", () => {
+    expect(isBaseline({ mode: "bare" })).toBe(true);
+    expect(isBaseline({ mode: "verify", model: "x", max_turns: 30 })).toBe(true);
+    expect(isBaseline({ mode: "bare", reobserve: true })).toBe(false);
+    expect(isBaseline({ mode: "hierarchical" })).toBe(false);
+    expect(isBaseline(undefined)).toBe(false);
   });
 });

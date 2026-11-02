@@ -143,6 +143,18 @@ export function perturbationChips(tasks: Record<string, unknown>[]): string[] {
 
 // --- harness rows ----------------------------------------------------------------------------------------------
 
+/**
+ * Baselines: the plain presets with nothing switched on but run limits. A new harness has to beat these to be worth
+ * its design, so pages draw them as reference, not as contenders.
+ */
+const BASELINE_MODES = new Set(["bare", "verify"]);
+const RUN_LIMITS = new Set(["mode", "model", "max_turns", "max_verify"]);
+
+export function isBaseline(config: Record<string, unknown> | undefined): boolean {
+  if (!config || !BASELINE_MODES.has(String(config.mode))) return false;
+  return Object.keys(config).every((k) => RUN_LIMITS.has(k));
+}
+
 export interface FailureCount {
   code: string;
   count: number; // tool results with this code, over all episodes
@@ -155,6 +167,8 @@ export interface HarnessRow {
   harness: string; // agent-version name
   version: number | null;
   config: string;
+  /** A plain bare / verify preset: drawn as reference (see isBaseline). */
+  baseline: boolean;
   created_at: string;
   status: string;
   rate: number | null;
@@ -203,6 +217,7 @@ export function harnessRow(e: ExperimentLike, agent: AgentLike | undefined, epis
     harness: agent?.name ?? shortId(e.agent_version_id),
     version: agent?.version ?? null,
     config: agent ? configText(agent.config) : "",
+    baseline: isBaseline(agent?.config),
     created_at: e.created_at,
     status: e.status,
     rate: r.scored ? (r.success_rate ?? r.successes / r.scored) : null,

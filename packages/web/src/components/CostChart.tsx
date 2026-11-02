@@ -10,6 +10,8 @@ import { pct } from "@/lib/format";
 export interface CostChartPoint extends CostPoint {
   label: string;
   title: string;
+  /** A baseline harness: drawn hollow and dashed, and the best of them as a reference line across the plot. */
+  baseline?: boolean;
 }
 
 export function CostChart({ points }: { points: CostChartPoint[] }) {
@@ -22,6 +24,7 @@ export function CostChart({ points }: { points: CostChartPoint[] }) {
     gap: 7, width: 48, obstacles: c.points.filter((p) => !p.front), mark: [2.5, 3.5],
   }).map((l, i) => [front[i].id, l]));
   const meta = new Map(points.map((p, i) => [p.id, { ...p, n: i + 1 }]));
+  const bar = c.points.filter((p) => meta.get(p.id)?.baseline).sort((a, b) => b.rate - a.rate)[0];
   return (
     <div>
     <div className="grid grid-cols-[2.5rem_minmax(0,1fr)] grid-rows-[minmax(0,1fr)_2.25rem] px-3 pt-4 pb-1 sm:pr-6">
@@ -40,6 +43,14 @@ export function CostChart({ points }: { points: CostChartPoint[] }) {
         {c.xTicks.map((t) => (
           <span key={t.v} aria-hidden className="absolute inset-y-0 w-px bg-line/50" style={{ left: `${t.x}%` }} />
         ))}
+        {bar && (
+          <>
+            <span aria-hidden className="absolute inset-x-0 border-t border-dashed border-fg-2/45" style={{ top: `${bar.cy}%` }} />
+            <span className="pointer-events-none absolute right-1 -translate-y-full pb-0.5 text-[10.5px] text-muted" style={{ top: `${bar.cy}%` }}>
+              best baseline · {meta.get(bar.id)!.label} {pct(bar.rate)}
+            </span>
+          </>
+        )}
         <svg aria-hidden viewBox="0 0 100 100" preserveAspectRatio="none" className="absolute inset-0 size-full overflow-visible">
           <path d={c.frontPath} fill="none" stroke="var(--accent)" strokeWidth={1.5} strokeDasharray="5 4" vectorEffect="non-scaling-stroke" opacity={0.7} />
         </svg>
@@ -52,7 +63,8 @@ export function CostChart({ points }: { points: CostChartPoint[] }) {
                 style={{ left: `${p.cx}%`, top: `${p.y1}%`, height: `${Math.max(p.y0 - p.y1, 0.5)}%` }} />
               <span role="img" aria-label={`${m.n}: ${m.title}`} title={`${m.n} · ${m.title}`}
                 className={`absolute grid size-[17px] -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full font-mono text-[9.5px] leading-none font-semibold ring-2 ring-panel ${
-                  p.front ? "bg-accent text-panel" : "border-[1.5px] border-fg-2 bg-panel text-fg-2"}`}
+                  m.baseline ? "border-[1.5px] border-dashed border-fg-2/70 bg-panel text-muted"
+                    : p.front ? "bg-accent text-panel" : "border-[1.5px] border-fg-2 bg-panel text-fg-2"}`}
                 style={{ left: `${p.cx}%`, top: `${p.cy}%`, zIndex: p.front ? 2 : 1 + i / 100 }}>
                 {m.n}
               </span>
@@ -88,6 +100,7 @@ export function CostChart({ points }: { points: CostChartPoint[] }) {
             <span className={`grid size-4 shrink-0 place-items-center rounded-full font-mono text-[9px] font-semibold ${
               onFront ? "bg-accent text-panel" : "border border-fg-2 text-fg-2"}`}>{i + 1}</span>
             <span className={`truncate ${onFront ? "font-medium text-fg" : "text-fg-2"}`}>{p.label}</span>
+            {p.baseline && <span className="text-[10.5px] text-faint">baseline</span>}
             <span className="font-mono text-[11px] text-muted tabular-nums">{pct(p.rate)} · {formatTokens(p.x)}</span>
           </li>
         );
