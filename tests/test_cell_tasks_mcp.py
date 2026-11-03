@@ -19,6 +19,7 @@ from openai.types.chat import ChatCompletionMessage
 import robomcp.server as server
 from robomcp.agent.harness import Harness
 from robomcp.agent.llm import Usage
+from robomcp.agent.replay import replay
 from robomcp.agent.tasks import TASKS
 from robomcp.layouts import BIN_XY, HANOI_BLOCKS, LAYOUTS, PEG_A, PEG_B, PEG_LENS, RELAY_SPOT, scene_layout
 from robomcp.perception import make_perception
@@ -297,9 +298,11 @@ POLICIES = {"weights": solve_weights, "rake": solve_rake, "drawer": drawer_out, 
 SEEDS = [1, 2, 3, 4, 5]
 
 
-def episode(key: str, seed: int, tmp_path: Path) -> tuple[bool, list[dict], Path]:
+def episode(key: str, seed: int, tmp_path: Path, policy=None,
+            groups: list[list[str]] | None = None) -> tuple[bool, list[dict], Path]:
     """One scripted episode of task `key` over an MCP session, logged under tmp_path; (task check from the episode
-    log's truth at the first and last look, the log's steps, the trace path for replay)."""
+    log's truth at the first and last look, the log's steps, the trace path for replay). With `groups`, the policy
+    runs one agent per group and ends each itself."""
     task = TASK[key]
     sim = _sim(task.scene)
     sim.perception = make_perception(PERCEPTION.get(key, "oracle"))
@@ -312,10 +315,12 @@ def episode(key: str, seed: int, tmp_path: Path) -> tuple[bool, list[dict], Path
     async def go():
         async with Client(server.server, mode="legacy") as client:
             call = remote(client)
-            await ok(call, "reset_scene", seed=seed)
-            await call("get_scene")
-            await POLICIES[key](call)
-            await ok(call, "end_agent")
+            await ok(call, "reset_scene", seed=seed, **({"groups": groups} if groups else {}))
+            # the first look: with several agents every one of them looks (a lone call waits for the others to decide)
+            await asyncio.gather(*(call("get_scene", arm=g[0]) for g in groups or [["a"]]))
+            await (policy or POLICIES[key])(call)
+            if not groups:
+                await ok(call, "end_agent")
             await call("get_scene")
 
     try:
@@ -341,3 +346,92 @@ def test_a_scripted_client_solves_the_cell_task_over_mcp(key, seed, tmp_path):
     assert solved, [(o["name"], o.get("container"), o["position"]) for o in steps[-1]["truth"]["objects"]]
     assert _arm_contacts(steps) == []
     assert not [s for s in steps if s.get("rejected")]
+
+
+# ------------------------------------------------------------------- replay
+
+
+def _replays_exactly(trace: Path, n_steps: int) -> None:
+    rep = run(replay(trace, render=False))
+    assert len(rep.steps) == n_steps
+    assert rep.divergence is None, (rep.divergence.index, rep.divergence.name, rep.divergence.mismatches)
+    assert max(s.drift_m for s in rep.steps) == 0.0  # bit-exact, not just within the 1 mm tolerance
+    assert rep.success is True
+
+
+@pytest.mark.parametrize("key,tools", [
+    ("weights", {"weigh", "run_parallel"}), ("drawer", {"grip_handle", "pull", "release"}), ("rake", {"rake"}),
+    ("hanoi", {"place_on"}), ("restock", {"weigh", "grip_handle", "place_on", "report_infeasible"})])
+def test_cell_task_episodes_replay_bit_exact(key, tools, tmp_path):
+    solved, steps, trace = episode(key, 2, tmp_path)
+    used = {s["tool"] for s in steps} | {c["tool"] for s in steps for c in s.get("calls") or []}
+    assert solved and tools <= used
+    grams = [r["grams"] for s in steps if s["tool"] == "run_parallel" for r in s["observation"].get("results", [])
+             if "grams" in r]
+    assert len(grams) == (4 if key == "weights" else 2 if key == "restock" else 0)
+    _replays_exactly(trace, len(steps))
+
+
+def test_replay_flags_a_changed_weigh_reading(tmp_path):
+    _, steps, trace = episode("weights", 1, tmp_path)
+    log = trace.with_name(json.loads(trace.read_text().splitlines()[0])["episode_log"])
+    lines = [json.loads(line) for line in log.read_text().splitlines()]
+    k = next(i for i, r in enumerate(lines) if r.get("tool") == "run_parallel" and "weigh" in str(r["args"]))
+    lines[k]["observation"]["results"][0]["grams"] += 1.0
+    log.write_text("\n".join(json.dumps(r) for r in lines))
+    rep = run(replay(trace, render=False))
+    assert rep.divergence is not None and rep.divergence.index == lines[k]["step"]
+    assert any(m.startswith("observed results") for m in rep.divergence.mismatches)
+
+
+MAX_WAITS = 40  # 0.5 s slices; each agent waits for the other's next move (a pick takes ~4 sim s)
+
+
+async def _holder(call) -> None:
+    """Agent A: hold the drawer open until B holds the cube, then let go."""
+    ux, uy = (await call("get_scene", arm="a"))["drawers"]["drawer"]["opens_toward"]
+    await ok(call, "grip_handle", drawer="drawer", arm="a")
+    await ok(call, "pull", dx=0.075 * ux, dy=0.075 * uy, arm="a")
+    for _ in range(MAX_WAITS):
+        if (await call("get_scene", arm="a"))["grippers"]["b"]["holding"]:
+            break
+        await ok(call, "wait", seconds=0.5, arm="a")
+    else:
+        raise AssertionError("B never picked the cube")
+    await ok(call, "release", arm="a")
+    await ok(call, "park", arm="a")
+    await ok(call, "end_agent", arm="a")
+
+
+async def _picker(call) -> None:
+    """Agent B: wait until the cube shows in the open drawer, pick it, wait for the drawer to shut, pack it."""
+    for want in ("open", "shut"):
+        for _ in range(MAX_WAITS):
+            scene = await call("get_scene", arm="b")
+            open_m = scene["drawers"]["drawer"]["open_m"]
+            seen = "blue_cube" in {o["name"] for o in scene["objects"]}
+            if (want == "open" and seen and open_m > 0.065) or (want == "shut" and open_m < 0.005):
+                break
+            await ok(call, "wait", seconds=0.5, arm="b")
+        else:
+            raise AssertionError(f"the drawer never got {want}")
+        if want == "open":
+            await ok(call, "pick", object_name="blue_cube", arm="b")
+    await ok(call, "place_in_tray", arm="b")
+    await ok(call, "park", arm="b")
+    await ok(call, "end_agent", arm="b")
+
+
+async def _two_agents(call) -> None:
+    await asyncio.gather(_holder(call), _picker(call))
+
+
+def test_two_agents_share_the_drawer_and_the_episode_replays(tmp_path):
+    """A and B as separate agents on one session: A's waits and B's waits interleave on the lockstep clock while A
+    grips the handle; the episode solves the task and replays bit-exact."""
+    solved, steps, trace = episode("drawer", 3, tmp_path, policy=_two_agents, groups=[["a"], ["b"]])
+    assert solved and _arm_contacts(steps) == []
+    by_group = {g: [s["tool"] for s in steps if s.get("group") == g] for g in (0, 1)}
+    assert "wait" in by_group[0] and "wait" in by_group[1]
+    assert by_group[0][-2:] == ["end_agent", "get_scene"] and by_group[1][-1] == "end_agent"  # then the last look
+    _replays_exactly(trace, len(steps))
