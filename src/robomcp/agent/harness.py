@@ -30,8 +30,11 @@ TRACE_VERSION = 3
 # Harness-only or not text-model friendly. end_agent and run_parallel are the harness's side of the lockstep clock
 # (robomcp.server): the harness ends its agent's group and batches parallel tool calls itself.
 HIDDEN_TOOLS = {"look", "start_recording", "save_recording", "reset_scene", "end_agent", "run_parallel"}
-MULTI_ARM_TOOLS = {"park", "wait"}  # shown only in scenes with several arms; with one arm `arm` is hidden too
-SKILL_TOOLS = {"pick", "place_in_tray", "place_at", "move_to", "set_gripper", "go_home", "park"}  # run_parallel-able
+# The cell skills (place_on .. rake) are server tools in every scene, offered to the model only with several arms so
+# the single-arm tool list stays as it was (evals stay comparable).
+CELL_TOOLS = {"place_on", "weigh", "grip_handle", "pull", "release", "rake"}
+MULTI_ARM_TOOLS = {"park", "wait"} | CELL_TOOLS  # shown only with several arms; with one arm `arm` / `tray` are hidden
+SKILL_TOOLS = {"pick", "place_in_tray", "place_at", "move_to", "set_gripper", "go_home", "park"} | CELL_TOOLS
 ARM_TOOLS = SKILL_TOOLS | {"get_scene", "report_infeasible", "wait", "end_agent"}  # take `arm`
 
 EXECUTOR_PROMPT = """你控制一台桌面机械臂（MuJoCo 仿真）。坐标单位是米：+x 向前，+y 向左，z 向上，桌面 z=0。
@@ -143,9 +146,10 @@ def model_tools(mcp_tools, multi_arm: bool) -> list[dict]:
     if not multi_arm:
         for t in tools:
             params = t["function"]["parameters"]
-            params.get("properties", {}).pop("arm", None)
-            if "arm" in params.get("required", []):
-                params["required"].remove("arm")
+            for name in ("arm", "tray"):
+                params.get("properties", {}).pop(name, None)
+                if name in params.get("required", []):
+                    params["required"].remove(name)
     return tools
 
 
