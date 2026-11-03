@@ -21,8 +21,8 @@ def trial(friction: float, mass: float, speed: float) -> str:
     geom.mass, geom.priority, geom.friction[0] = mass, 2, friction
     sim.model = spec.compile()
     sim.data = mujoco.MjData(sim.model)
-    move = sim._move_joints_steps  # every skill moves through this step generator
-    sim._move_joints_steps = (  # type: ignore[method-assign]
+    move = sim.move_joints_steps  # every motion moves through this step generator
+    sim.move_joints_steps = (  # type: ignore[method-assign]
         lambda arm, q, duration=1.0, retract=True: move(arm, q, duration / speed, retract))
     sim.reset(LAYOUT)
     try:

@@ -4,7 +4,8 @@
 """
 import math
 import numpy as np, mujoco
-from robomcp.sim import TabletopSim, APPROACH_HEIGHT, SkillError
+from robomcp.primitives.pick_place import APPROACH_HEIGHT
+from robomcp.sim import SkillError, TabletopSim
 
 sim = TabletopSim()
 LAYOUT = {"red_cube": (0.20, 0.06), "green_cube": (0.24, -0.08), "blue_cube": (0.15, -0.10)}
@@ -21,12 +22,12 @@ def trial(yaw_deg=0.0, dx=0.0, dy=0.0, grip_yaw=None):
     tx, ty = x + dx, y + dy
     sim.set_gripper(True)
     try:
-        sim._move_joints(sim.solve_ik([tx, ty, z + APPROACH_HEIGHT], yaw=grip_yaw))
-        sim._move_joints(sim.solve_ik([tx, ty, z + 0.002], yaw=grip_yaw), 0.8)
+        sim.move_joints(sim.solve_ik([tx, ty, z + APPROACH_HEIGHT], yaw=grip_yaw))
+        sim.move_joints(sim.solve_ik([tx, ty, z + 0.002], yaw=grip_yaw), 0.8)
     except SkillError as e:  # a jaw landed on the cube: the arm stalls on the way down
         return e.code, float("nan"), 0.0
     sim.set_gripper(False)
-    sim._move_joints(sim.solve_ik([tx, ty, z + APPROACH_HEIGHT], yaw=grip_yaw), 0.8)
+    sim.move_joints(sim.solve_ik([tx, ty, z + APPROACH_HEIGHT], yaw=grip_yaw), 0.8)
     held = sim.held_object() == "red_cube"
     # how much did the cube shift relative to the tip while held (affects placement accuracy)
     off = np.linalg.norm(sim.data.xpos[sim.model.body("red_cube").id][:2] - sim.tip_position()[:2]) if held else float("nan")

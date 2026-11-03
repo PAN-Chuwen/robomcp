@@ -5,7 +5,8 @@
 
 import numpy as np
 
-from robomcp.sim import APPROACH_HEIGHT, GRIPPER_CLOSED, GRIPPER_OPEN, GRIPPER_RELEASE, TabletopSim
+from robomcp.primitives.pick_place import APPROACH_HEIGHT
+from robomcp.sim import GRIPPER_CLOSED, GRIPPER_OPEN, GRIPPER_RELEASE, TabletopSim
 
 sim = TabletopSim()
 LAYOUT = {"red_cube": (0.20, 0.06), "green_cube": (0.24, -0.08), "blue_cube": (0.15, -0.10)}

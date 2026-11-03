@@ -9,7 +9,8 @@ simple real pipeline does). Then with realistic sensor error: depth noise and a 
 import mujoco
 import numpy as np
 
-from robomcp.sim import APPROACH_HEIGHT, TabletopSim
+from robomcp.primitives.pick_place import APPROACH_HEIGHT
+from robomcp.sim import TabletopSim
 
 W, H = 640, 480
 RNG = np.random.default_rng(0)
