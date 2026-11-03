@@ -105,9 +105,33 @@ def bin_layout(rng: random.Random) -> Layout:
     return layout
 
 
+# Restock (cell_restock.xml): the drawer cube as in drawer_layout; the cup over the red cube in A's region, square to
+# A and 0.2 m or more out (clutter: at 16 cm the wrist met the cup 2 / 3); one look-alike cube in each arm's region on
+# the +y side (which one is heavy is shuffled); the soap in B's region. Totes and the drawer stay where the model has
+# them; the -y side and the lens are left free for staging.
+RESTOCK_CUP = ((0.13, 0.17), (0.16, 0.22))
+RESTOCK_A = ((0.12, 0.20), (0.06, 0.26))
+RESTOCK_B = ((0.35, 0.43), (0.12, 0.26))
+
+
+def restock_layout(rng: random.Random) -> Layout:
+    """Drawer cube, covered red cube, a heavy and a light look-alike (one per arm), the soap."""
+    layout = {"blue_cube": drawer_layout(rng)["blue_cube"]}
+    x, y = rng.uniform(*RESTOCK_CUP[0]), rng.uniform(*RESTOCK_CUP[1])
+    square = math.atan2(y, x) + rng.uniform(-0.15, 0.15)
+    layout["red_cube"] = layout["cyan_cup"] = (x, y, square)
+    (a,) = _spread(rng, 1, *RESTOCK_A, [(x, y)])
+    b, soap = _spread(rng, 2, *RESTOCK_B, [])
+    names = ["cube_1", "cube_2"]
+    rng.shuffle(names)
+    layout[names[0]], layout[names[1]] = (*a, rng.uniform(-0.4, 0.4)), (*b, rng.uniform(-0.4, 0.4))
+    layout["yellow_soap"] = (*soap, rng.uniform(-math.pi, math.pi))
+    return layout
+
+
 LAYOUTS: dict[str, Callable[[random.Random], Layout]] = {
     "cell_weights": weights_layout, "cell_rake": rake_layout, "cell_drawer": drawer_layout,
-    "cell_hanoi": hanoi_layout, "cell_bin": bin_layout}
+    "cell_hanoi": hanoi_layout, "cell_bin": bin_layout, "cell_restock": restock_layout}
 
 
 def scene_layout(scene: str, seed: int) -> Layout | None:
