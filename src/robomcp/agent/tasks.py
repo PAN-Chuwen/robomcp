@@ -45,6 +45,22 @@ def _reported(scene: dict) -> bool:
     return bool(scene.get("reported_infeasible"))
 
 
+# cell_weights.xml: which look-alike cubes are heavy (100 g) and which light (20 g). The layout (robomcp.layouts)
+# shuffles where each starts, so the names give nothing away.
+HEAVY = {"cube_1", "cube_3"}
+LIGHT = {"cube_2", "cube_4"}
+DRAWER_CLOSED_M = 0.005  # a released spring drawer rests at ~0; held open it is at ~0.07
+
+
+def _in(scene: dict, tray: str) -> set[str]:
+    """Objects in one named tray or tote (scenes with several)."""
+    return {o["name"] for o in scene["objects"] if o.get("container") == tray}
+
+
+def _drawer_closed(scene: dict, name: str = "drawer") -> bool:
+    return scene["drawers"][name]["open_m"] < DRAWER_CLOSED_M
+
+
 TASKS = [
     Task("red", "simple", "把红色方块放进托盘",
          lambda b, a: _objs(a)["red_cube"]["in_tray"]),
@@ -98,4 +114,19 @@ TASKS = [
          lambda b, a: _in_tray(a) == {"red_cube", "blue_cube", "orange_can"} and _standing(a, "purple_box"),
          scene="clutter",
          scenario={"setup": {"cover": {"cyan_cup": "blue_cube"}, "block": {"purple_box": "red_cube"}}}),
+    # Two arms (docs/multi-arm-plan.md), harder than relaying: each needs a skill or a strategy the cell alone does not
+    # give. Layouts: robomcp.layouts. weights: the cubes look the same (oracle or seg-depth perception; colour masks
+    # cannot tell them apart); only weighing (>= 0.25 m from the base) tells heavy from light, and a cube on the wrong
+    # side goes through the lens. rake: the cube is out of both arms' reach until A rakes it in, and the tote is B's.
+    # drawer: one arm alone cannot do it (released, the spring shuts the drawer within 0.5 s); A holds it open while B
+    # picks. drawer_hidden: the same without saying where the cube is; with a camera it is under the cabinet top.
+    Task("weights", "reasoning",
+         "订单：桌上四个方块看起来一模一样，其中两个重（约 100 g）、两个轻（约 20 g）。把重的装进 tote_a，轻的装进 tote_b",
+         lambda b, a: _in(a, "tote_a") == HEAVY and _in(a, "tote_b") == LIGHT, scene="cell_weights"),
+    Task("rake", "reasoning", "订单：把蓝色方块装进箱子",
+         lambda b, a: _in_tray(a) == {"blue_cube"}, scene="cell_rake"),
+    Task("drawer", "multi-step", "订单：蓝色方块在抽屉里，把它装进箱子，别的东西不要装；做完后抽屉要关着",
+         lambda b, a: _in_tray(a) == {"blue_cube"} and _drawer_closed(a), scene="cell_drawer"),
+    Task("drawer_hidden", "reasoning", "订单：把蓝色方块装进箱子，别的东西不要装；做完后抽屉要关着",
+         lambda b, a: _in_tray(a) == {"blue_cube"} and _drawer_closed(a), scene="cell_drawer"),
 ]
