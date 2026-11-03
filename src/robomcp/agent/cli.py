@@ -2,6 +2,7 @@
 
   robomcp-agent run "把红色方块放进托盘" --mode plan --seed 3 [--record demo.gif]
   robomcp-agent eval --modes bare,verify,plan --seeds 0,1,2
+  robomcp-agent learn --mode verify --tasks clutter --seeds 1-10 --perception colour-depth --out out/memory/x.json
   robomcp-agent replay out/traces/<run>.jsonl [--no-render]
   robomcp-agent console [--port 8765]
 """
@@ -64,6 +65,15 @@ def _summary(rows: list[dict]) -> None:
                             for m in dict.fromkeys(r['mode'] for r in rows)) for k in kinds))
 
 
+def _seeds(spec: str) -> list[int]:
+    """"1-10", "1,2,5" or "1-5,8" → seed list, in the order given."""
+    out: list[int] = []
+    for part in (p.strip() for p in spec.split(",") if p.strip()):
+        lo, _, hi = part.partition("-")
+        out += list(range(int(lo), int(hi) + 1)) if hi else [int(lo)]
+    return out
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(prog="robomcp-agent")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -81,6 +91,15 @@ def main() -> None:
     e.add_argument("--slip", type=float, default=0.0, help="probability of a silent placement failure")
     e.add_argument("--slip-mode", default="immediate", choices=["immediate", "delayed"],
                    help="delayed: the object rolls off after the tool has returned, so its result is stale")
+    m = sub.add_parser("learn", help="build a lesson bank: run episodes in order, distil each, write the bank as you go")
+    m.add_argument("--mode", default="verify", choices=sorted(PRESETS))
+    m.add_argument("--tasks", required=True, help="task keys or scene names (tabletop, kitting, clutter), comma-separated")
+    m.add_argument("--seeds", default="1-10", help="e.g. 1-10 or 1,2,5; run seed by seed, every task per seed")
+    m.add_argument("--out", required=True, help="the bank and its provenance (JSON), rewritten after each episode")
+    m.add_argument("--perception", default="oracle", choices=["oracle", "seg-depth", "colour-depth"],
+                   help="clutter needs a camera mode: the oracle sees under the cup")
+    m.add_argument("--slip", type=float, default=0.0, help="probability of a silent placement failure")
+    m.add_argument("--slip-mode", default="immediate", choices=["immediate", "delayed"])
     p = sub.add_parser("replay", help="replay a trace in the simulator, check it step by step, write a viewer")
     p.add_argument("trace")
     p.add_argument("--no-render", action="store_true", help="only check reproducibility, no frames or page")
@@ -98,6 +117,22 @@ def main() -> None:
                                  args.tasks.split(",") if args.tasks else None, args.slip, args.slip_mode, out))
         _summary(rows)
         print(f"\nresults: {out}")
+    elif args.cmd == "learn":
+        from pathlib import Path
+
+        from robomcp.agent.llm import LLM
+        from robomcp.agent.memory import learn
+        from robomcp.agent.tasks import select
+
+        out = Path(args.out)
+        doc = asyncio.run(learn(select(args.tasks), _seeds(args.seeds), out, {"mode": args.mode}, LLM(),
+                                perception={"mode": args.perception}, slip=args.slip, slip_mode=args.slip_mode))
+        ok = sum(e["success"] for e in doc["episodes"])
+        print(f"\n{ok}/{len(doc['episodes'])} episodes succeeded; {len(doc['lessons'])} lessons; "
+              f"distillation used {doc['usage']['distillation'].get('prompt', 0)} prompt tokens")
+        for lesson in doc["lessons"]:
+            print(f"- {lesson['text']}")
+        print(f"bank: {out}\nagent config to freeze: jq '.agent_config' {out}")
     elif args.cmd == "replay":
         from pathlib import Path
 
