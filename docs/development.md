@@ -25,9 +25,17 @@ Active work only; direction and order in `docs/roadmap.md` (details: `scenarios-
 
 - [ ] Look-ahead in a simulator copy (Embodied Tree of Thoughts, arXiv 2512.08188): a `simulate(actions)` tool on a
       scratch MjData built from perceived state (not truth), K candidate plans, best one executed
-- [ ] Lessons experiment (ReasoningBank; code in `memory.py`): `robomcp-agent learn --mode verify --tasks clutter
-      --seeds 1-10 --perception <the clutter suite's mode>`, read the lessons, freeze `agent_config` as an agent version,
-      run it on clutter seeds 11-20 and compare paired with plain verify (hidden_plain: 0/10 so far)
+- [ ] Lessons across tasks: learn on one task set (e.g. kitting), test on another (clutter); the clutter result
+      (note 48) only shows transfer across seeds of the same tasks
+- [ ] Code skill library (Voyager / ASI): store successful `code`-harness programs as parameterised functions,
+      retrieve them by goal, compare with text lessons
+- [ ] `Task` has no perception setting: eval defaults to oracle, so drawer_hidden / deep_bin / restock see hidden
+      items; give tasks a required camera mode before LLM evals on the cell
+- [ ] Coordination: `lens_conflict` and dag check target points only; two arms sweeping across their fronts at once
+      still collide (two_orders, up to 90 N)
+- [ ] Multi-arm episode logs: a call returns one step late when another job runs in that tick; `poses` / `events`
+      per record cover both arms (web timeline would misattribute motion)
+- [ ] Soap in the cell gets flung off the table in 4/8 restock seeds (low-friction contact artefact)
 - [ ] `executor_model` experiment: strong planner, weak executor (flash-lite) on kitting-hard and clutter
 - [ ] dsh on DeepSeek's own model (V4.1-Flash, thinking mode): `llm.py` must send `thinking` and pass
       `reasoning_content` back with tool calls; our DeepSeek default `deepseek-chat` was scheduled for removal
