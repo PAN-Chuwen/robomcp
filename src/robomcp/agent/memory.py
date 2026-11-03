@@ -26,7 +26,8 @@ if TYPE_CHECKING:
     from robomcp.agent.tasks import Task
 
 MAX_NEW = 2  # lessons distilled from one episode
-NEAR_DUPLICATE = 0.85  # difflib ratio on normalised text above which two lessons count as the same
+NEAR_DUPLICATE = 0.9  # difflib ratio on normalised text above which two lessons count as the same (0.85 merged
+# "当A时，先 get_scene 再决定" with "当B时，…": short lessons share most of their template)
 SUMMARY_LINES, LINE_CHARS = 60, 200
 
 DISTILL_PROMPT = """你在帮一台桌面/装箱机械臂的 agent 积累经验。下面是一集任务的记录：任务、结果（由环境真值判定，不是 agent 自己的说法）、
