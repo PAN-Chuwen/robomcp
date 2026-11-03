@@ -1109,10 +1109,9 @@ class TabletopSim:
 
     def _tool_q(self, arm: Arm, point: np.ndarray, yaw: float, offset: np.ndarray) -> np.ndarray:
         """Joint angles that put a point held at `offset` (gripper frame, from the tip) at world `point`."""
-        rot = self._gripper_rot(arm)
-        for _ in range(4):
-            q = self.solve_ik(point - rot @ offset, yaw=yaw, arm=arm)
-            rot = self._gripper_rot(arm, q)
+        q = self.solve_ik(point - self._gripper_rot(arm) @ offset, yaw=yaw, arm=arm)
+        for _ in range(3):  # the gripper's orientation depends on q: iterate
+            q = self.solve_ik(point - self._gripper_rot(arm, q) @ offset, yaw=yaw, arm=arm)
         return q
 
     def rake_steps(self, arm: Arm, name: str) -> Steps:
@@ -1132,6 +1131,7 @@ class TabletopSim:
         # The rack is a fixture: where the rake rests is known from the cell, like a tote's position.
         jnt = m.body("rake").jntadr[0]
         home = m.qpos0[m.jnt_qposadr[jnt] : m.jnt_qposadr[jnt] + 7]
+        hx, hy = float(home[0]), float(home[1])
         rack = arm.to_local(home[:3])
         phi = float(np.arctan2(rack[1], rack[0]))
         rack_r = float(np.hypot(*rack[:2]))
@@ -1142,10 +1142,10 @@ class TabletopSim:
         arm.touch_ok = "rake"
         # 1. take the rake off its rack, jaws across the handle
         yield from self.set_gripper_steps(arm, True, opening=self._opening(2 * float(m.geom_size[handle][1])))
-        yield from self.move_to_steps(arm, *home[:2], grip_z + APPROACH_HEIGHT, yaw=yaw_rack)
-        yield from self.move_to_steps(arm, *home[:2], grip_z, duration=0.8, yaw=yaw_rack)
+        yield from self.move_to_steps(arm, hx, hy, grip_z + APPROACH_HEIGHT, yaw=yaw_rack)
+        yield from self.move_to_steps(arm, hx, hy, grip_z, duration=0.8, yaw=yaw_rack)
         yield from self.set_gripper_steps(arm, False)
-        yield from self.move_to_steps(arm, *home[:2], RAKE_HOVER_Z, duration=0.8, yaw=yaw_rack)
+        yield from self.move_to_steps(arm, hx, hy, RAKE_HOVER_Z, duration=0.8, yaw=yaw_rack)
         if not self.gripper_holding(arm):
             arm.touch_ok = None
             raise SkillError("grasp missed: the jaws closed on nothing; the rake is not on its rack", "grasp_missed")
@@ -1176,9 +1176,9 @@ class TabletopSim:
         yield from self.move_to_steps(arm, *self._polar(arm, RAKE_IN_R, th, RAKE_HOVER_Z), duration=0.8, yaw=yaw_item)
         yield from self.move_to_steps(arm, *self._polar(arm, RAKE_IN_R, phi, RAKE_HOVER_Z), duration=1.2, yaw=yaw_rack)
         yield from self.move_to_steps(arm, *self._polar(arm, rack_r, phi, RAKE_HOVER_Z), duration=0.8, yaw=yaw_rack)
-        yield from self.move_to_steps(arm, *home[:2], grip_z + 0.002, duration=0.8, yaw=yaw_rack)
+        yield from self.move_to_steps(arm, hx, hy, grip_z + 0.002, duration=0.8, yaw=yaw_rack)
         yield from self.set_gripper_steps(arm, True, opening=GRIPPER_RELEASE)
-        yield from self.move_to_steps(arm, *home[:2], RAKE_HOVER_Z, duration=0.6, yaw=yaw_rack)
+        yield from self.move_to_steps(arm, hx, hy, RAKE_HOVER_Z, duration=0.6, yaw=yaw_rack)
         arm.touch_ok = None
         return True
 
