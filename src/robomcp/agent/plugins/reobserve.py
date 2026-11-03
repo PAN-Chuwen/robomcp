@@ -17,18 +17,17 @@ class Reobserve(Plugin):
     name = "reobserve"
     in_subloops = True
 
-    def __init__(self) -> None:
-        self.reobserved, self.acted = 0, False
-
     def after_tool(self, run: Run, name: str, args: dict, out: str) -> str:
-        self.acted = self.acted or name not in ("get_scene", "report_infeasible")
+        st = run.loop_state(self)
+        st["acted"] = st.get("acted", False) or name not in ("get_scene", "report_infeasible")
         return out
 
     async def before_done(self, run: Run) -> str | None:
-        if not self.acted or self.reobserved >= MAX_REOBSERVE:
+        st = run.loop_state(self)
+        if not st.get("acted") or st.get("reobserved", 0) >= MAX_REOBSERVE:
             return None
         # Look again before accepting "done": the last tool result may already be stale.
         scene = await run.call("get_scene", {})
-        self.reobserved, self.acted = self.reobserved + 1, False
-        run.log("reobserve", round=self.reobserved)
+        st["reobserved"], st["acted"] = st.get("reobserved", 0) + 1, False
+        run.log("reobserve", round=st["reobserved"])
         return f"完成前复查，最新场景：{scene}\n如果任务确实已经完成，简短确认；否则继续操作。"

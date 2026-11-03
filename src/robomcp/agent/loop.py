@@ -28,7 +28,12 @@ class Run:
     res: RunResult
     goal: str = ""
     scene: str = ""  # the scene at the start, as the model was shown it
-    plugins: list[Plugin] = field(default_factory=list)
+    plugins: list[Plugin] = field(default_factory=list)  # this run's plugins, in hook order
+    _loops: list[dict] = field(default_factory=list)  # per-loop plugin state, innermost loop last
+
+    def loop_state(self, plugin: object) -> dict:
+        """State a plugin keeps for the loop running now (a delegate's loop inside the main one has its own)."""
+        return self._loops[-1].setdefault(id(plugin), {})
 
     async def call(self, name: str, args: dict, by: str = "harness") -> str:
         """A robot call, logged with its episode-log step (Harness._call)."""
@@ -45,6 +50,16 @@ async def tool_loop(run: Run, messages: list[dict], tools: list[dict], plugins: 
     handled = {n: p for p in plugins for n in p.handled()}
     tools = tools + [t for p in plugins for t in p.tools]
     budget = (max_turns or h.max_turns) + sum(p.extra_turns for p in plugins)
+    run._loops.append({})
+    try:
+        return await _turns(run, messages, tools, plugins, handled, budget)
+    finally:
+        run._loops.pop()
+
+
+async def _turns(run: Run, messages: list[dict], tools: list[dict], plugins: list[Plugin],
+                 handled: dict[str, Plugin], budget: int) -> str:
+    h, res = run.h, run.res
     for _ in range(budget):
         for p in plugins:
             p.before_model(run, messages)
