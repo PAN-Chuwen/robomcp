@@ -15,8 +15,8 @@ import random
 import time
 from collections.abc import Generator
 from dataclasses import dataclass, field
-from typing import Any, Literal
 from pathlib import Path
+from typing import Any, Literal
 
 import mink
 import mujoco
@@ -457,8 +457,7 @@ class TabletopSim:
 
     @staticmethod
     def _settle_steps(steps: int) -> Steps:
-        for i in range(steps):
-            yield i
+        yield from range(steps)
 
     def _settle(self, steps: int) -> None:
         """Step physics with every control held (no scheduler: for reset, injected failures and probes)."""
@@ -469,7 +468,7 @@ class TabletopSim:
     @property
     def step_count(self) -> int:
         """Physics steps since reset: the shared clock."""
-        return int(round(self.data.time / self.model.opt.timestep))
+        return round(self.data.time / self.model.opt.timestep)
 
     @property
     def jobs(self) -> list[Job]:
@@ -560,9 +559,9 @@ class TabletopSim:
                 key = "|".join(sorted((self.model.body(b1).name, self.model.body(b2).name)))
                 seen = self._events["arm_contacts"].setdefault(key, [0, 0.0])
             else:
-                (body, arm), other = ((b1, a1), b2) if a1 is not None else ((b2, a2), b1)
+                arm, body, other = (a1, b1, b2) if a1 is not None else (a2, b2, b1)
                 other_name = self.model.body(other).name or "table"
-                if other_name == arm.touch_ok:
+                if arm is not None and other_name == arm.touch_ok:
                     continue
                 mujoco.mj_contactForce(self.model, self.data, k, force)
                 seen = self._events["contacts"].setdefault(f"{self.model.body(body).name}|{other_name}", [0, 0.0])
