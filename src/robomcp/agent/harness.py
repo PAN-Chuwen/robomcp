@@ -130,7 +130,32 @@ def harness_config(config: dict | None = None) -> dict:
         out["executor_model"] = config["executor_model"]
     if config.get("memory") is not None:
         out["memory"] = _memory(config["memory"])
+    skeleton = skeleton_of(out)
+    for plugin in switched_on(out):
+        if plugin not in SUPPORTS[skeleton]:
+            can = ", ".join(sorted(SUPPORTS[skeleton])) or "none"
+            raise ValueError(f"the {skeleton} skeleton cannot run the {plugin} plugin (it supports: {can})")
     return out
+
+
+# Which switchable plugins each skeleton runs: the hook points it has. hierarchical's subtask loops take the
+# tool-loop plugins but it has no single loop to plan before or verify after; the others have no tool loop.
+SUPPORTS = {"classic": {"planning", "verification", "reobserve", "recovery"},
+            "hierarchical": {"reobserve", "recovery"},
+            **{s: set() for s in ("code", "world_model", "central_critique", "dialog", "dag")}}
+
+
+def skeleton_of(config: dict) -> str:
+    """The skeleton a configuration runs: closed_loop, orchestrator, dsh and central are classic + a plugin."""
+    return "classic" if config["harness"] in CLASSIC_PRESETS else config["harness"]
+
+
+def switched_on(config: dict) -> list[str]:
+    """The switchable plugins a configuration turns on (the axes), in hook order."""
+    return [name for name, on in (("recovery", config["recovery"] == "guided"),
+                                  ("planning", config["planning"] == "upfront"),
+                                  ("reobserve", config["reobserve"]),
+                                  ("verification", config["verification"] == "end")) if on]
 
 
 LIVE_DIR = PROJECT_ROOT / "out" / "live"

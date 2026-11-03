@@ -103,3 +103,30 @@ def test_dsh_delegate_runs_a_fresh_subloop_and_returns_its_text():
     assert t.check(res.truth_before, res.truth_after)
     assert [e["phase"] for e in res.events if e["kind"] == "delegate"] == ["start", "end"]
     assert llm.seen[1][1]["content"].startswith("任务：把红色方块放进托盘")  # the subloop starts from a fresh context
+
+
+def test_every_preset_is_a_skeleton_its_plugins_can_run_on():
+    from robomcp.agent.harness import PRESETS, harness_config, skeleton_of
+
+    skeletons = {skeleton_of(harness_config({"mode": m})) for m in PRESETS}
+    assert skeletons == {"classic", "hierarchical", "code", "world_model", "central_critique", "dialog", "dag"}
+    assert skeleton_of(harness_config({"mode": "closed_loop"})) == "classic"
+
+
+@pytest.mark.parametrize("config", [{"mode": "hierarchical", "verification": "end"},
+                                    {"mode": "hierarchical", "planning": "upfront"},
+                                    {"mode": "world_model", "reobserve": True},
+                                    {"mode": "dag", "recovery": "guided"}])
+def test_a_plugin_its_skeleton_cannot_run_is_an_error_not_a_silent_no_op(config):
+    from robomcp.agent.harness import harness_config
+
+    with pytest.raises(ValueError, match="skeleton cannot run"):
+        harness_config(config)
+
+
+def test_plugins_combine_freely_on_classic():
+    from robomcp.agent.harness import harness_config, switched_on
+
+    cfg = harness_config({"mode": "dsh", "planning": "upfront", "reobserve": True, "verification": "end",
+                          "recovery": "guided"})
+    assert switched_on(cfg) == ["recovery", "planning", "reobserve", "verification"]
