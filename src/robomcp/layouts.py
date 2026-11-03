@@ -129,9 +129,94 @@ def restock_layout(rng: random.Random) -> Layout:
     return layout
 
 
+# ------------------------------------------- collaboration scenarios (relay, tower, two orders, contested tray)
+# Regions by reach: arm a at (0, 0) facing +x, b at (0.55, 0) facing -x, each reaching a ring 0.12-0.35 m (+-102 deg).
+# A *private* region is 0.17-0.31 m from its own arm within +-65 deg of its facing (at 76 deg the IK from the
+# look pose missed by 171 mm) and >= 0.40 m from the other arm
+# (margin on both sides of the ring edge; at 0.143 m the hover above a cube was 4.4 mm out of IK reach); the *lens* is
+# 0.17-0.32 m from both.
+ARM_BASES = {"a": (0.0, 0.0), "b": (0.55, 0.0)}
+ARM_FACING = {"a": 0.0, "b": math.pi}
+OWN_R, OTHER_MIN_R, MAX_BEARING = (0.17, 0.31), 0.40, math.radians(65)
+TOTE_RELAY = (0.44, 0.18)  # cell.xml: the 14 cm tote in B's region
+ORDER_TOTES = {"tote_a": (0.11, -0.18), "tote_b": (0.44, 0.18)}  # cell_orders.xml
+TOTE_CLEAR_M = 0.11  # item centre from a tote centre: outside the 14 cm tote with a jaw's width to spare
+BUILD_SPOT = (0.275, 0.0)  # cell_tower.xml's mark, cell_contested.xml's 9 cm tray
+BUILD_CLEAR_M = 0.08
+# Relay staging spots in the middle of the lens, 12 cm apart across the base-base line: A stages the next cube on one
+# while B picks from the other (>= 8 cm between arms in the lens). x 0.275 is inside the safety gate (x <= 0.33 m in
+# each arm's frame); the grid's x 0.215 / 0.335 spots are not, for one arm or the other.
+RELAY_SPOTS = ((0.275, 0.06), (0.275, -0.06))
+# Two orders: each arm stages a crossing item on its own side of the midline, 12 cm apart (tests/test_hard_tasks.py
+# SPOT); the can and the soap stand clear of both (an arm picking at a spot knocked a can 3.5 cm away).
+ORDER_HANDOVER = {"a": (0.245, 0.052), "b": (0.305, -0.052)}
+HANDOVER_CLEAR_M = 0.07
+
+
+def _from(arm: str, p: tuple[float, float]) -> tuple[float, float]:
+    """Distance and bearing (rad, 0..pi from the arm's facing) of p from an arm's base."""
+    bx, by = ARM_BASES[arm]
+    d = math.atan2(p[1] - by, p[0] - bx) - ARM_FACING[arm]
+    return math.dist(p, (bx, by)), abs(math.atan2(math.sin(d), math.cos(d)))
+
+
+def private(arm: str, p: tuple[float, float]) -> bool:
+    r, bearing = _from(arm, p)
+    return OWN_R[0] <= r <= OWN_R[1] and bearing <= MAX_BEARING and _from("b" if arm == "a" else "a", p)[0] >= OTHER_MIN_R
+
+
+def in_lens(p: tuple[float, float]) -> bool:
+    return all(OWN_R[0] <= _from(k, p)[0] <= 0.32 for k in ARM_BASES)
+
+
+def _region(rng: random.Random, ok: Callable[[tuple[float, float]], bool], taken: list[tuple[float, float]],
+            avoid: list[tuple[tuple[float, float], float]]) -> tuple[float, float]:
+    """A point where `ok` holds, ITEM_GAP_M from `taken`, clear of each (centre, radius) in `avoid`. Bounded."""
+    for _ in range(10_000):
+        p = (rng.uniform(0.0, 0.55), rng.uniform(-0.31, 0.31))
+        if ok(p) and all(math.dist(p, q) > ITEM_GAP_M for q in taken) and all(math.dist(p, c) > r for c, r in avoid):
+            taken.append(p)
+            return p
+    raise RuntimeError("no free spot for an item: the region is too crowded")
+
+
+def _scatter(rng: random.Random, plan: list[tuple[str, Callable[[tuple[float, float]], bool]]],
+             avoid: list[tuple[tuple[float, float], float]]) -> Layout:
+    taken: list[tuple[float, float]] = []
+    return {name: (*_region(rng, ok, taken, avoid), rng.uniform(-math.pi, math.pi)) for name, ok in plan}
+
+
+def _side(arm: str) -> Callable[[tuple[float, float]], bool]:
+    return lambda p: private(arm, p)
+
+
+def relay_layout(rng: random.Random) -> Layout:
+    """Relay: the three cubes in A's private region, clear of B's tote."""
+    return _scatter(rng, [(n, _side("a")) for n in ("red_cube", "green_cube", "blue_cube")],
+                    [(TOTE_RELAY, TOTE_CLEAR_M)])
+
+
+def tower_layout(rng: random.Random) -> Layout:
+    """Tower / contested tray: red and green on A's side, blue and yellow on B's; the middle of the lens clear."""
+    return _scatter(rng, [("red_cube", _side("a")), ("green_cube", _side("a")), ("blue_cube", _side("b")),
+                          ("yellow_cube", _side("b"))], [(BUILD_SPOT, BUILD_CLEAR_M)])
+
+
+def orders_layout(rng: random.Random) -> Layout:
+    """Two orders: tote_a takes red, blue and the can; tote_b green and yellow (and the soap, which nobody can pick).
+    Red starts on B's side and green on A's, so both cross the table; the can and the soap stand in the lens; the cup
+    (A's side) is a distractor."""
+    plan = [("red_cube", _side("b")), ("yellow_cube", _side("b")),
+            ("green_cube", _side("a")), ("blue_cube", _side("a")), ("cyan_cup", _side("a")),
+            ("orange_can", in_lens), ("yellow_soap", in_lens)]
+    return _scatter(rng, plan, [(c, TOTE_CLEAR_M) for c in ORDER_TOTES.values()]
+                    + [(p, HANDOVER_CLEAR_M) for p in ORDER_HANDOVER.values()])
+
+
 LAYOUTS: dict[str, Callable[[random.Random], Layout]] = {
     "cell_weights": weights_layout, "cell_rake": rake_layout, "cell_drawer": drawer_layout,
-    "cell_hanoi": hanoi_layout, "cell_bin": bin_layout, "cell_restock": restock_layout}
+    "cell_hanoi": hanoi_layout, "cell_bin": bin_layout, "cell_restock": restock_layout,
+    "cell": relay_layout, "cell_tower": tower_layout, "cell_orders": orders_layout, "cell_contested": tower_layout}
 
 
 def scene_layout(scene: str, seed: int) -> Layout | None:

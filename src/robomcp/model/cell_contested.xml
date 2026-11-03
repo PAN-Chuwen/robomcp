@@ -1,0 +1,36 @@
+<mujoco model="robomcp cell contested">
+  <!-- Contested tray (docs/multi-arm-plan.md, scenario 5): the 9 cm tray in the middle of the lens; two
+       cubes in each arm's private region, so both arms must reach into the lens to place.
+       The arms, table, camera and classes come from cell_base.xml; positions below are the unseeded defaults, a seed
+       draws a layout (robomcp.layouts). -->
+  <include file="cell_base.xml"/>
+
+  <worldbody>
+    <body name="red_cube" pos="0.16 0.18 0.012">
+      <freejoint/>
+      <geom class="item" name="red_cube" type="box" size="0.012 0.012 0.012" rgba="0.85 0.15 0.15 1"/>
+    </body>
+    <body name="green_cube" pos="0.16 -0.18 0.012">
+      <freejoint/>
+      <geom class="item" name="green_cube" type="box" size="0.012 0.012 0.012" rgba="0.15 0.7 0.25 1"/>
+    </body>
+    <body name="blue_cube" pos="0.39 0.18 0.012">
+      <freejoint/>
+      <geom class="item" name="blue_cube" type="box" size="0.012 0.012 0.012" rgba="0.15 0.3 0.85 1"/>
+    </body>
+    <body name="yellow_cube" pos="0.39 -0.18 0.012">
+      <freejoint/>
+      <geom class="item" name="yellow_cube" type="box" size="0.012 0.012 0.012" rgba="0.9 0.8 0.1 1"/>
+    </body>
+    <!-- a shallow 9 cm tray (scene.xml's 8 cm one, 1 cm wider) at the lens centre. Its four slots sit 3.9 cm apart; in
+         the 8 cm tray (3.2 cm) a cube landing 3.7 mm off its slot left the last slot under place_in_tray's 3 cm
+         clearance (tray_full, 1 / 20 seeds) -->
+    <body name="tray" pos="0.275 0 0">
+      <geom class="tote" name="tray_floor" size="0.045 0.045 0.002" pos="0 0 0.002"/>
+      <geom class="tote" size="0.045 0.002 0.0075" pos="0 0.043 0.0095"/>
+      <geom class="tote" size="0.045 0.002 0.0075" pos="0 -0.043 0.0095"/>
+      <geom class="tote" size="0.002 0.045 0.0075" pos="0.043 0 0.0095"/>
+      <geom class="tote" size="0.002 0.045 0.0075" pos="-0.043 0 0.0095"/>
+    </body>
+  </worldbody>
+</mujoco>

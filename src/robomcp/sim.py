@@ -56,7 +56,8 @@ TRAY_SLOTS = [(0.45, 0.45), (-0.45, -0.45), (0.45, -0.45), (-0.45, 0.45)]
 SCENES = {"tabletop": "scene.xml", "kitting": "kitting.xml", "clutter": "clutter.xml", "cell": "cell.xml",
           "cell_weights": "cell_weights.xml", "cell_rake": "cell_rake.xml", "cell_drawer": "cell_drawer.xml",
           "cell_hanoi": "cell_hanoi.xml", "cell_bin": "cell_bin.xml",
-          "cell_restock": "cell_restock.xml"}
+          "cell_restock": "cell_restock.xml",
+          "cell_tower": "cell_tower.xml", "cell_orders": "cell_orders.xml", "cell_contested": "cell_contested.xml"}
 # Skills the lockstep scheduler can start (TabletopSim.start): each has a `<name>_steps` generator.
 SKILLS = {"pick", "place", "place_in_tray", "move_to", "set_gripper", "go_home", "look_pose",
           "grip_handle", "pull", "release", "place_on", "weigh", "rake"}

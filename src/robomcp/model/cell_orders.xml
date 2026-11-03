@@ -1,0 +1,62 @@
+<mujoco model="robomcp cell two orders">
+  <!-- Two orders, one table (docs/multi-arm-plan.md, scenario 4): a tote in each arm's private region;
+       items spread over A's region, the lens and B's region, so some orders cross the table. No tall box: the
+       cell carries 2 cm over the tallest item, and over a 7 cm box tote_a's near slots were 4 mm out of IK reach.
+       The arms, table, camera and classes come from cell_base.xml; positions below are the unseeded defaults, a seed
+       draws a layout (robomcp.layouts). -->
+  <include file="cell_base.xml"/>
+
+  <worldbody>
+    <body name="red_cube" pos="0.40 -0.06 0.012">
+      <freejoint/>
+      <geom class="item" name="red_cube" type="box" size="0.012 0.012 0.012" rgba="0.85 0.15 0.15 1"/>
+    </body>
+    <body name="green_cube" pos="0.15 0.2 0.012">
+      <freejoint/>
+      <geom class="item" name="green_cube" type="box" size="0.012 0.012 0.012" rgba="0.15 0.7 0.25 1"/>
+    </body>
+    <body name="blue_cube" pos="0.16 0.10 0.012">
+      <freejoint/>
+      <geom class="item" name="blue_cube" type="box" size="0.012 0.012 0.012" rgba="0.15 0.3 0.85 1"/>
+    </body>
+    <body name="yellow_cube" pos="0.36 -0.20 0.012">
+      <freejoint/>
+      <geom class="item" name="yellow_cube" type="box" size="0.012 0.012 0.012" rgba="0.9 0.8 0.1 1"/>
+    </body>
+    <body name="orange_can" pos="0.27 0.08 0.025">
+      <freejoint/>
+      <geom class="item" name="orange_can" type="cylinder" size="0.014 0.025" mass="0.04" rgba="0.95 0.5 0.1 1"/>
+    </body>
+    <!-- the soap slips out of the jaws (friction 0.08): it cannot be packed, only reported -->
+    <body name="yellow_soap" pos="0.28 -0.08 0.01">
+      <freejoint/>
+      <geom class="item" name="yellow_soap" type="box" size="0.02 0.012 0.01" priority="2"
+        friction="0.08 0.005 0.0001" rgba="0.95 0.85 0.2 1"/>
+    </body>
+    <!-- a distractor, as in clutter.xml: an upside-down cup, top plate first -->
+    <body name="cyan_cup" pos="0.14 0.02 0.02">
+      <freejoint/>
+      <geom class="item" name="cyan_cup" type="box" size="0.016 0.016 0.0015" pos="0 0 0.0185" mass="0.01"
+        rgba="0.1 0.75 0.8 1"/>
+      <geom class="item" type="box" size="0.016 0.0015 0.0185" pos="0 0.0145 0" mass="0.005" rgba="0.1 0.75 0.8 1"/>
+      <geom class="item" type="box" size="0.016 0.0015 0.0185" pos="0 -0.0145 0" mass="0.005" rgba="0.1 0.75 0.8 1"/>
+      <geom class="item" type="box" size="0.0015 0.013 0.0185" pos="0.0145 0 0" mass="0.005" rgba="0.1 0.75 0.8 1"/>
+      <geom class="item" type="box" size="0.0015 0.013 0.0185" pos="-0.0145 0 0" mass="0.005" rgba="0.1 0.75 0.8 1"/>
+    </body>
+    <!-- tote_a in A's private region, tote_b in B's (each out of the other arm's reach) -->
+    <body name="tote_a" pos="0.11 -0.18 0">
+      <geom class="tote" name="tote_a_floor" size="0.07 0.07 0.002" pos="0 0 0.002"/>
+      <geom class="tote" size="0.07 0.002 0.015" pos="0 0.068 0.017"/>
+      <geom class="tote" size="0.07 0.002 0.015" pos="0 -0.068 0.017"/>
+      <geom class="tote" size="0.002 0.07 0.015" pos="0.068 0 0.017"/>
+      <geom class="tote" size="0.002 0.07 0.015" pos="-0.068 0 0.017"/>
+    </body>
+    <body name="tote_b" pos="0.44 0.18 0">
+      <geom class="tote" name="tote_b_floor" size="0.07 0.07 0.002" pos="0 0 0.002"/>
+      <geom class="tote" size="0.07 0.002 0.015" pos="0 0.068 0.017"/>
+      <geom class="tote" size="0.07 0.002 0.015" pos="0 -0.068 0.017"/>
+      <geom class="tote" size="0.002 0.07 0.015" pos="0.068 0 0.017"/>
+      <geom class="tote" size="0.002 0.07 0.015" pos="-0.068 0 0.017"/>
+    </body>
+  </worldbody>
+</mujoco>

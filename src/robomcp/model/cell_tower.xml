@@ -1,0 +1,29 @@
+<mujoco model="robomcp cell tower">
+  <!-- Tower cell (docs/multi-arm-plan.md, scenario 2): red and green cubes in A's private region, blue and
+       yellow in B's; the tower goes on the marked spot in the middle of the lens, which both arms reach.
+       The arms, table, camera and classes come from cell_base.xml; positions below are the unseeded defaults, a seed
+       draws a layout (robomcp.layouts). -->
+  <include file="cell_base.xml"/>
+
+  <worldbody>
+    <body name="red_cube" pos="0.16 0.18 0.012">
+      <freejoint/>
+      <geom class="item" name="red_cube" type="box" size="0.012 0.012 0.012" rgba="0.85 0.15 0.15 1"/>
+    </body>
+    <body name="green_cube" pos="0.16 -0.18 0.012">
+      <freejoint/>
+      <geom class="item" name="green_cube" type="box" size="0.012 0.012 0.012" rgba="0.15 0.7 0.25 1"/>
+    </body>
+    <body name="blue_cube" pos="0.39 0.18 0.012">
+      <freejoint/>
+      <geom class="item" name="blue_cube" type="box" size="0.012 0.012 0.012" rgba="0.15 0.3 0.85 1"/>
+    </body>
+    <body name="yellow_cube" pos="0.39 -0.18 0.012">
+      <freejoint/>
+      <geom class="item" name="yellow_cube" type="box" size="0.012 0.012 0.012" rgba="0.9 0.8 0.1 1"/>
+    </body>
+    <!-- the build spot: a mark on the table (no collision), like cell_hanoi.xml's pegs -->
+    <geom name="build_spot" type="cylinder" size="0.022 0.0005" pos="0.275 0 0.0005" rgba="0.3 0.3 0.3 0.5" contype="0"
+      conaffinity="0"/>
+  </worldbody>
+</mujoco>
