@@ -20,7 +20,8 @@ from robomcp.agent.tasks import TASKS
 async def _eval(modes: list[str], seeds: list[int], keys: list[str] | None, slip: float, slip_mode: str,
                 out) -> list[dict]:
     rows = []
-    tasks = [t for t in TASKS if not keys or t.key in keys]
+    # Two-arm cell tasks need an arm-aware harness: run them only when named.
+    tasks = [t for t in TASKS if t.key in keys] if keys else [t for t in TASKS if not t.scene.startswith("cell")]
     for mode in modes:
         harness = Harness(mode=mode, verbose=False, slip=slip, slip_mode=slip_mode)
         for task in tasks:
@@ -78,7 +79,7 @@ def main() -> None:
     e = sub.add_parser("eval", help="run the task set under several harness modes")
     e.add_argument("--modes", default="bare,verify,plan")
     e.add_argument("--seeds", default="0,1,2")
-    e.add_argument("--tasks", help="comma-separated task keys (default: all)")
+    e.add_argument("--tasks", help="comma-separated task keys (default: every single-arm task)")
     e.add_argument("--slip", type=float, default=0.0, help="probability of a silent placement failure")
     e.add_argument("--slip-mode", default="immediate", choices=["immediate", "delayed"],
                    help="delayed: the object rolls off after the tool has returned, so its result is stale")
