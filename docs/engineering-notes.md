@@ -1091,6 +1091,14 @@ sim worker 每个 episode 一个进程，环境通过 MCP 对外，外部 agent 
   - 规模：`sim.py` 1378 行 → `sim/` 六个文件（最大 `world.py` 534 行）+ `primitives/` 五个文件（共 ~500 行）+ `tools.py` 62 行。加一个动作工具：以前改 6 个 Python 文件，现在是一个原语函数 + `PRIMITIVES` 一行 + `CATALOGUE` 一行 + `@server.tool()` 函数，测试检查四处一致。
   - 提交：`87f0772`（工具目录）、`220c7cf` / `501c7d0`（原语）、`03cae11`（拆分并接线；12 个文件，是一次移动，拆开会出现不能 import 的中间状态）、`dc92161`（一致性测试）、`dcf02e6`（probe 脚本）、`da110c6`（CLAUDE.md、README）。
 
+### 50. 仓库按 MCP 边界分层：robot/ · server.py + tools.py · agent/ · eval/ · apps/
+- **我的问题**: "感觉repo架构好乱啊 agent/ 里面有harness，然后sim.py 这些理论上应该属于硬件层面的？感觉整体repo架构不够清晰"
+- **一开始的方案**: `src/robomcp/` 顶层平铺着仿真（`sim/`、`primitives/`、`model/`、`perception.py`、`safety.py`、`layouts.py`）、MCP 边界（`server.py`、`tools.py`）和 `scene_export.py`；`agent/` 里除了模型和 harness，还有评测任务（`tasks.py`、`tasks_cell.py`）、回放（`replay.py`）和入口（`cli.py`、`console.py`）。
+- **遇到的问题**: 目录看不出最重要的一条边界：MCP 以下是机器人一侧，以上是 agent。`agent/` 混了三种东西（agent、评测、入口）。顺着 import 查，还发现一处真正的越界：`agent/coordination.py` 直接 import `layouts.ARM_BASES` / `ARM_FACING`，harness 从代码里知道了两臂底座在哪，而不是通过 MCP。
+- **考虑过的方案**: 按"换成真的 SO-101 时要改什么"来分：只有仿真要换，动作原语、感知、安全闸、场景布局都留下，所以它们都属于 `robot/`，`sim/` 只是其中可替换的一块。`server.py` 拆成包（clock、episode_log、app）也考虑过，但测试和回放会替换 `server.sim` 这个模块级对象，拆开要改它们的用法，先不做。
+- **最后的方案**: `ff2e511`：`robot/`（sim、model、primitives、perception、safety、layouts）在 MCP 以下；`server.py` + `tools.py` 是边界；`agent/` 只剩 llm、harness、architectures、coordination、memory；`eval/` 放 tasks、tasks_cell、replay、scene_export；`apps/` 放 cli、console。纯移动加改 import 路径（git 识别为改名），入口 `robomcp-agent = robomcp.apps.cli:main`，网页 `gen:model` 改成 `robomcp.eval.scene_export`，环境指纹覆盖 `robot/**` 和边界。越界那处记入 docs/development.md，没有在这次修：要在场景里报告底座位置，会改变观测，得先确认旧的双臂日志还能回放。`e44e384`：CLAUDE.md、README。
+- **数据**: main 上已有的 288 个测试，物理哈希（每个 `mj_step` 后的 qpos + qvel）逐个相同；`tests/` 292 个、平台 100 个全部通过；`robomcp-agent --help` 和每个模块单独 import 都正常。
+
 ## 面试可能问到的
 
 - **为什么不让 LLM 直接控制关节？** 见第 1 条。分层（System 2 规划 + System 1 执行）也是业界主流（Gemini Robotics-ER + VLA、π0.5、GR00T N1）。
