@@ -7,8 +7,8 @@ from pathlib import Path
 
 import mujoco
 from PIL import Image
-from robomcp.primitives.pick_place import APPROACH_HEIGHT
-from robomcp.sim import TabletopSim
+from robomcp.robot.primitives.pick_place import APPROACH_HEIGHT
+from robomcp.robot.sim import TabletopSim
 
 OUT = Path("out/probes")
 OUT.mkdir(parents=True, exist_ok=True)

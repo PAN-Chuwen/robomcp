@@ -65,9 +65,9 @@ from mcp.server.mcpserver import Image, MCPServer
 from PIL import Image as PILImage
 from pydantic import Field
 
-from robomcp import safety
-from robomcp.layouts import scene_layout
-from robomcp.sim import MODEL_DIR, POSE_EVERY, Job, SkillError, TabletopSim
+from robomcp.robot import safety
+from robomcp.robot.layouts import scene_layout
+from robomcp.robot.sim import MODEL_DIR, POSE_EVERY, Job, SkillError, TabletopSim
 from robomcp.tools import GATED_TOOLS, MOTION_TOOLS, TOOLS
 
 OUT_DIR = Path(__file__).resolve().parents[2] / "out"
@@ -88,7 +88,7 @@ sim = TabletopSim()
 
 
 # Code that decides what the environment does (paths relative to the package): a change here can change a replay.
-ENV_SOURCES = ["sim/*.py", "primitives/*.py", "server.py", "tools.py", "safety.py", "perception.py", "layouts.py"]
+ENV_SOURCES = ["robot/**/*.py", "server.py", "tools.py"]  # everything below MCP, and the boundary itself
 
 
 def _digest(paths: list[Path], root: Path | None = None) -> str:
@@ -584,7 +584,7 @@ async def reset_scene(seed: int | None = None, groups: list[list[str]] | None = 
     elif seed is not None and sim.scene == "clutter":
         layout = _obstructed_layout(random.Random(seed), sim.setup)
     elif seed is not None and (cell := scene_layout(sim.scene, seed)) is not None:
-        layout = cell  # the two-arm task scenes (robomcp.layouts): ranges the scripted policies were probed over
+        layout = cell  # the two-arm task scenes (robomcp.robot.layouts): ranges the scripted policies were probed over
     elif seed is not None:
         rng = random.Random(seed)
         layout, taken = {}, []

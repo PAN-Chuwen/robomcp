@@ -11,7 +11,7 @@ import pytest
 from robomcp.agent.architectures import ORDER_PROMPT, PLANNER_B
 from robomcp.agent.harness import EXECUTOR_PROMPT, MEMORY_HEADER, Harness, harness_config, memory_note
 from robomcp.agent.memory import consolidate, distill, learn, merge, truth_diff
-from robomcp.agent.tasks import TASKS
+from robomcp.eval.tasks import TASKS
 from test_architectures import Scripted  # tests/ is on sys.path (pytest rootdir-relative import)
 
 TASK = {t.key: t for t in TASKS}

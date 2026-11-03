@@ -12,12 +12,12 @@ import pytest
 from mcp.client import Client
 
 import robomcp.server as server
-from robomcp import safety
+from robomcp.robot import safety
 from robomcp.agent.harness import model_tools
-from robomcp.perception import make_perception
-from robomcp.primitives.rake import RAKE_TARGET_R
-from robomcp.primitives.weigh import WEIGH_MIN_R
-from robomcp.sim import TabletopSim
+from robomcp.robot.perception import make_perception
+from robomcp.robot.primitives.rake import RAKE_TARGET_R
+from robomcp.robot.primitives.weigh import WEIGH_MIN_R
+from robomcp.robot.sim import TabletopSim
 
 TIMEOUT_S = 60.0
 

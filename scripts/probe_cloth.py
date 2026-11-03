@@ -10,7 +10,7 @@ import time
 import mujoco
 import numpy as np
 
-from robomcp.sim import MODEL_DIR, TabletopSim
+from robomcp.robot.sim import MODEL_DIR, TabletopSim
 
 CLOTH_CENTRE = (0.20, 0.0)
 SIDE = 0.12

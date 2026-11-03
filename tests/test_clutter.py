@@ -9,9 +9,9 @@ import math
 import pytest
 
 import robomcp.server as server
-from robomcp.agent.tasks import TASKS
-from robomcp.perception import make_perception
-from robomcp.sim import TabletopSim
+from robomcp.eval.tasks import TASKS
+from robomcp.robot.perception import make_perception
+from robomcp.robot.sim import TabletopSim
 
 TASK = {t.key: t for t in TASKS}
 

@@ -9,7 +9,7 @@ tray at several heights, and whether the task still succeeds.
 import mujoco
 import numpy as np
 
-from robomcp.sim import TabletopSim, SkillError
+from robomcp.robot.sim import TabletopSim, SkillError
 
 LAYOUT = {"red_cube": (0.20, 0.08), "green_cube": (0.24, -0.02), "blue_cube": (0.18, -0.09)}
 
@@ -30,7 +30,7 @@ def with_wall(sim: TabletopSim, height: float | None) -> None:
 
 
 def _scene_path() -> str:
-    from robomcp.sim import MODEL_DIR
+    from robomcp.robot.sim import MODEL_DIR
     return str(MODEL_DIR / "scene.xml")
 
 

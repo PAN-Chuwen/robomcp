@@ -7,8 +7,8 @@ import asyncio
 import pytest
 
 import robomcp.server as server
-from robomcp import safety
-from robomcp.sim import TabletopSim
+from robomcp.robot import safety
+from robomcp.robot.sim import TabletopSim
 
 
 @pytest.mark.parametrize("args", [

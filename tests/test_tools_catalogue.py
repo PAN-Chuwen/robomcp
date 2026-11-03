@@ -8,7 +8,7 @@ import inspect
 from mcp.client import Client
 
 import robomcp.server as server
-from robomcp import primitives, safety
+from robomcp.robot import primitives, safety
 from robomcp.tools import CATALOGUE, GATED_TOOLS, MOTION_TOOLS, TOOLS
 
 

@@ -26,7 +26,7 @@ from robomcp.tools import ARM_TOOLS, MOTION_TOOLS, MULTI_ARM_TOOLS
 TRACE_DIR = PROJECT_ROOT / "out" / "traces"
 # v3: the trace holds the agent side (plan, tool calls, verdicts); each robot call carries the index of its step
 # in the environment's own episode log (<run>.env.jsonl: observation + ground truth per call), which is what
-# scoring and replay (robomcp.agent.replay) read.
+# scoring and replay (robomcp.eval.replay) read.
 TRACE_VERSION = 3
 # Harness-only or not text-model friendly. end_agent and run_parallel are the harness's side of the lockstep clock
 # (robomcp.server): the harness ends its agent's group and batches parallel tool calls itself.
@@ -235,9 +235,9 @@ class Harness:
         self.on_event, self.live = on_event, live  # on_event(dict) feeds the web console
         self.slip = slip  # probability of a silent placement failure injected by the simulator
         self.slip_mode = slip_mode  # "immediate" (visible in the tool result) or "delayed" (tool result is stale)
-        self.perception = perception  # perception mode and sensor error for the server (robomcp.perception)
-        self.scene = scene  # robomcp.sim.SCENES
-        self.scenario = scenario or {}  # the task's environment scenario (robomcp.agent.tasks.Task.scenario)
+        self.perception = perception  # perception mode and sensor error for the server (robomcp.robot.perception)
+        self.scene = scene  # robomcp.robot.sim.SCENES
+        self.scenario = scenario or {}  # the task's environment scenario (robomcp.eval.tasks.Task.scenario)
         self.llm = llm or LLM()  # injectable: the platform worker and tests pass their own client
         # The executor loop's model: the main one, or `executor_model` sharing its usage counter (tokens add up).
         self.llm_exec = self.llm

@@ -10,8 +10,8 @@ import math
 
 import pytest
 
-from robomcp.agent.tasks import TASKS
-from robomcp.layouts import (
+from robomcp.eval.tasks import TASKS
+from robomcp.robot.layouts import (
     BUILD_SPOT,
     ORDER_HANDOVER,
     ORDER_TOTES,
@@ -21,8 +21,8 @@ from robomcp.layouts import (
     private,
     scene_layout,
 )
-from robomcp.perception import make_perception
-from robomcp.sim import SkillError, TabletopSim
+from robomcp.robot.perception import make_perception
+from robomcp.robot.sim import SkillError, TabletopSim
 
 TASK = {t.key: t for t in TASKS}
 SEEDS = [1, 2, 3, 4, 5]

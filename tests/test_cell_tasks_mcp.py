@@ -1,4 +1,4 @@
-"""The two-arm cell tasks over MCP: reset_scene lays each task scene out from robomcp.layouts, the harness starts the
+"""The two-arm cell tasks over MCP: reset_scene lays each task scene out from robomcp.robot.layouts, the harness starts the
 server with the task's scene and scenario, and a scripted client (no LLM) solves each of the eight tasks through the
 tools alone, scored from the episode log's truth. One agent holds both arms (the harness's central agent): its calls
 run one at a time, and what the arms do together goes through run_parallel. The policies are the ones
@@ -19,11 +19,11 @@ from openai.types.chat import ChatCompletionMessage
 import robomcp.server as server
 from robomcp.agent.harness import Harness
 from robomcp.agent.llm import Usage
-from robomcp.agent.replay import replay
-from robomcp.agent.tasks import TASKS
-from robomcp.layouts import BIN_XY, HANOI_BLOCKS, LAYOUTS, PEG_A, PEG_B, PEG_LENS, RELAY_SPOT, scene_layout
-from robomcp.perception import make_perception
-from robomcp.sim import TabletopSim
+from robomcp.eval.replay import replay
+from robomcp.eval.tasks import TASKS
+from robomcp.robot.layouts import BIN_XY, HANOI_BLOCKS, LAYOUTS, PEG_A, PEG_B, PEG_LENS, RELAY_SPOT, scene_layout
+from robomcp.robot.perception import make_perception
+from robomcp.robot.sim import TabletopSim
 
 TASK = {t.key: t for t in TASKS}
 TIMEOUT_S = 60.0

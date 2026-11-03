@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from robomcp.sim import HOME_Q, LOOK_Q, SkillError, TabletopSim
+from robomcp.robot.sim import HOME_Q, LOOK_Q, SkillError, TabletopSim
 
 LENS = (0.275, 0.05)  # a staging spot both arms reach (docs/multi-arm-plan.md)
 

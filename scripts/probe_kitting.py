@@ -10,8 +10,8 @@ import sys
 from collections import Counter
 
 import robomcp.server as server
-from robomcp.perception import make_perception
-from robomcp.sim import TabletopSim
+from robomcp.robot.perception import make_perception
+from robomcp.robot.sim import TabletopSim
 
 mode = sys.argv[1] if len(sys.argv) > 1 else "colour-depth"
 sim = server.sim = TabletopSim(scene="kitting")

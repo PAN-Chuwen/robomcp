@@ -23,7 +23,7 @@ from robomcp.agent.harness import MAX_LESSON_CHARS, MAX_LESSONS, TRACE_DIR, Harn
 
 if TYPE_CHECKING:
     from robomcp.agent.harness import RunResult
-    from robomcp.agent.tasks import Task
+    from robomcp.eval.tasks import Task
 
 MAX_NEW = 2  # lessons distilled from one episode
 NEAR_DUPLICATE = 0.9  # difflib ratio on normalised text above which two lessons count as the same (0.85 merged

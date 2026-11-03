@@ -4,8 +4,8 @@
 """
 import math
 import numpy as np, mujoco
-from robomcp.primitives.pick_place import APPROACH_HEIGHT
-from robomcp.sim import SkillError, TabletopSim
+from robomcp.robot.primitives.pick_place import APPROACH_HEIGHT
+from robomcp.robot.sim import SkillError, TabletopSim
 
 sim = TabletopSim()
 LAYOUT = {"red_cube": (0.20, 0.06), "green_cube": (0.24, -0.08), "blue_cube": (0.15, -0.10)}

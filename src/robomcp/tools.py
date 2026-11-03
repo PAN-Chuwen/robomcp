@@ -1,7 +1,7 @@
 """The robot's tool catalogue: every MCP tool the server offers and, for motion tools, the motion primitive behind it.
 
 Terms. A *tool* is what the model calls: a name and arguments (the MCP schema is the tool function in server.py). A
-*motion primitive* (robomcp.primitives) is the deterministic controller that carries a motion tool out on an arm: IK,
+*motion primitive* (robomcp.robot.primitives) is the deterministic controller that carries a motion tool out on an arm: IK,
 approach, grasp, stall detection. A *skill* in the Claude Code sense (a procedure for the model, loaded when needed)
 belongs to the harness, above the tools; nothing here.
 
@@ -19,7 +19,7 @@ from dataclasses import dataclass
 @dataclass(frozen=True)
 class Tool:
     name: str
-    primitive: str | None = None  # motion tools: the robomcp.primitives entry that runs it; None: the server answers
+    primitive: str | None = None  # motion tools: the robomcp.robot.primitives entry that runs it; None: the server answers
     args: tuple[str, ...] = ()  # tool arguments handed to the primitive, in this order
     optional: tuple[str, ...] = ()  # handed over by keyword, only when given (absent from the logged args otherwise)
     gated: bool = False  # carries free coordinates: the safety gate checks them before anything moves

@@ -18,8 +18,8 @@ from openai.types.chat.chat_completion_message_function_tool_call import (
 from robomcp.agent import coordination as co
 from robomcp.agent.harness import Harness, harness_config
 from robomcp.agent.llm import Usage
-from robomcp.agent.tasks import TASKS
-from robomcp.layouts import BUILD_SPOT, ORDER_HANDOVER, RELAY_SPOTS
+from robomcp.eval.tasks import TASKS
+from robomcp.robot.layouts import BUILD_SPOT, ORDER_HANDOVER, RELAY_SPOTS
 
 TASK = {t.key: t for t in TASKS}
 TIMEOUT_S = 120.0  # wall time per episode; a three-cube relay runs in a few seconds
@@ -59,7 +59,7 @@ class Scripted:
 def _run(mode: str, llm: Scripted, tmp_path, goal: str | None = None, scenario: dict | None = None,
          scene: str = "cell", seed: int | None = None, max_turns: int = 20):
     """One episode, by default on the relay cell at its unseeded layout (cubes on A's side, the tote on B's); with a
-    seed, reset_scene lays the scene out from robomcp.layouts."""
+    seed, reset_scene lays the scene out from robomcp.robot.layouts."""
     h = Harness(mode=mode, llm=llm, verbose=False, scene=scene, scenario=scenario, trace_dir=tmp_path,
                 max_turns=max_turns)
     return asyncio.run(asyncio.wait_for(h.run(goal or TASK["relay"].goal, seed=seed), TIMEOUT_S))

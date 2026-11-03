@@ -1,0 +1,61 @@
+<mujoco model="robomcp cell drawer">
+  <!-- A spring drawer in the lens (docs/multi-arm-plan.md, scenario 3; scratchpad artic/drawer.py, tangential +y
+       layout): the cabinet's front at (0.28, 0.03), the drawer opening toward +y, 0-8 cm, handle post 3 cm in front of
+       it at (0.28, 0.06). The spring (k 90 N/m, preloaded 2 cm, damping 2) shuts it within 0.5 s of letting go, so one
+       arm must hold it open while the other picks. Opening toward -y was ruled out: the wrist camera mounts collide.
+       The blue cube sits inside, 3.5-5 cm behind the front wall (layout jitter in robomcp.robot.layouts), under the cabinet
+       top, so the top camera cannot see it until the drawer is open. A red cube in A's region is a distractor; the
+       tote is in B's region. -->
+  <include file="cell_base.xml"/>
+
+  <worldbody>
+    <!-- cabinet frame: +x = the opening direction, origin at the closed drawer's front face -->
+    <body name="cabinet" pos="0.28 0.03 0" euler="0 0 1.5708">
+      <geom name="cab_top" type="box" size="0.0525 0.062 0.003" pos="-0.0575 0 0.045" contype="8" conaffinity="3"
+        rgba=".45 .35 .25 1"/>
+      <geom name="cab_left" type="box" size="0.0525 0.003 0.024" pos="-0.0575 0.059 0.024" contype="8"
+        conaffinity="3" rgba=".45 .35 .25 1"/>
+      <geom name="cab_right" type="box" size="0.0525 0.003 0.024" pos="-0.0575 -0.059 0.024" contype="8"
+        conaffinity="3" rgba=".45 .35 .25 1"/>
+      <geom name="cab_back" type="box" size="0.003 0.062 0.024" pos="-0.113 0 0.024" contype="8" conaffinity="3"
+        rgba=".45 .35 .25 1"/>
+      <body name="drawer">
+        <joint name="drawer_slide" type="slide" axis="1 0 0" range="0 0.08" stiffness="90" springref="-0.02"
+          damping="2"/>
+        <geom name="drawer_bottom" type="box" size="0.05 0.05 0.0015" pos="-0.05 0 0.0035" mass="0.05" contype="4"
+          conaffinity="3" rgba=".8 .7 .5 1"/>
+        <geom name="drawer_front" type="box" size="0.0015 0.05 0.018" pos="-0.0015 0 0.023" mass="0.01" contype="4"
+          conaffinity="3" rgba=".8 .7 .5 1"/>
+        <geom name="drawer_back" type="box" size="0.0015 0.05 0.018" pos="-0.0985 0 0.023" mass="0.01" contype="4"
+          conaffinity="3" rgba=".8 .7 .5 1"/>
+        <geom name="drawer_left" type="box" size="0.05 0.0015 0.018" pos="-0.05 0.0485 0.023" mass="0.01"
+          contype="4" conaffinity="3" rgba=".8 .7 .5 1"/>
+        <geom name="drawer_right" type="box" size="0.05 0.0015 0.018" pos="-0.05 -0.0485 0.023" mass="0.01"
+          contype="4" conaffinity="3" rgba=".8 .7 .5 1"/>
+        <geom name="drawer_bridge" type="box" size="0.015 0.004 0.004" pos="0.015 0 0.014" mass="0.005" contype="4"
+          conaffinity="3" rgba=".3 .3 .3 1"/>
+        <geom name="drawer_handle" type="cylinder" size="0.007 0.025" pos="0.03 0 0.037" mass="0.005" contype="4"
+          conaffinity="3" condim="4" friction="1.2 0.02 0.002" rgba=".2 .2 .2 1"/>
+      </body>
+    </body>
+
+    <!-- inside the drawer, on its bottom (top at z 0.005); not named *_floor, which would make it a tote -->
+    <body name="blue_cube" pos="0.28 -0.01 0.017">
+      <freejoint/>
+      <geom class="item" name="blue_cube" type="box" size="0.012 0.012 0.012" rgba="0.15 0.3 0.85 1"/>
+    </body>
+    <body name="red_cube" pos="0.15 -0.15 0.012">
+      <freejoint/>
+      <geom class="item" name="red_cube" type="box" size="0.012 0.012 0.012" rgba="0.85 0.15 0.15 1"/>
+    </body>
+
+    <!-- the walled 14 cm tote in B's private region -->
+    <body name="tray" pos="0.44 -0.18 0">
+      <geom class="tote" name="tray_floor" size="0.07 0.07 0.002" pos="0 0 0.002"/>
+      <geom class="tote" size="0.07 0.002 0.015" pos="0 0.068 0.017"/>
+      <geom class="tote" size="0.07 0.002 0.015" pos="0 -0.068 0.017"/>
+      <geom class="tote" size="0.002 0.07 0.015" pos="0.068 0 0.017"/>
+      <geom class="tote" size="0.002 0.07 0.015" pos="-0.068 0 0.017"/>
+    </body>
+  </worldbody>
+</mujoco>

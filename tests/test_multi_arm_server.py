@@ -20,11 +20,11 @@ from openai.types.chat.chat_completion_message_function_tool_call import (
 )
 
 import robomcp.server as server
-from robomcp import safety
+from robomcp.robot import safety
 from robomcp.agent.harness import TRACE_VERSION, Harness
 from robomcp.agent.llm import Usage
-from robomcp.agent.replay import replay
-from robomcp.sim import TabletopSim
+from robomcp.eval.replay import replay
+from robomcp.robot.sim import TabletopSim
 
 LENS = (0.275, 0.05)  # a staging spot both arms reach (docs/multi-arm-plan.md)
 B_BASE, B_REACH = (0.55, 0.0), (0.12, 0.35)  # arm b's base and the ring it reaches

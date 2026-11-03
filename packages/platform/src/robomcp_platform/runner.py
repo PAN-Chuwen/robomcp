@@ -57,7 +57,7 @@ def resolve_task(task: dict[str, Any]):
     Success checks are code (scene-based, never the model's claim); suites pick one by name until M4 brings a
     scenario format with declarative checks.
     """
-    from robomcp.agent.tasks import TASKS
+    from robomcp.eval.tasks import TASKS
 
     name = task.get("check", task["key"])
     builtin = next((t for t in TASKS if t.key == name), None)

@@ -14,8 +14,8 @@ import sys
 from collections import Counter
 
 import robomcp.server as server
-from robomcp.perception import make_perception
-from robomcp.sim import TabletopSim
+from robomcp.robot.perception import make_perception
+from robomcp.robot.sim import TabletopSim
 
 mode = sys.argv[1] if len(sys.argv) > 1 else "colour-depth"
 sim = server.sim = TabletopSim(scene="clutter")
@@ -108,7 +108,7 @@ for i, (x, y) in enumerate(spots):
             sim.set_gripper(True)
 
 print("C. task scenarios from reset_scene, 10 seeds: a scripted blind policy vs one that clears the way first")
-from robomcp.agent.tasks import TASKS  # noqa: E402
+from robomcp.eval.tasks import TASKS  # noqa: E402
 
 TASK = {t.key: t for t in TASKS}
 

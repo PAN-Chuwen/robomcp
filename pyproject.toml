@@ -14,7 +14,7 @@ dependencies = [
 
 [project.scripts]
 robomcp-server = "robomcp.server:main"
-robomcp-agent = "robomcp.agent.cli:main"
+robomcp-agent = "robomcp.apps.cli:main"
 
 [build-system]
 requires = ["hatchling"]

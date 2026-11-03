@@ -9,14 +9,14 @@ import math
 import numpy as np
 import pytest
 
-from robomcp.agent.tasks import HEAVY, LIGHT, TASKS
-from robomcp.layouts import (BIN_XY, HANOI_BLOCKS, PEG_A, PEG_B, PEG_LENS, RELAY_SPOT, WEIGHT_CUBES,
+from robomcp.eval.tasks import HEAVY, LIGHT, TASKS
+from robomcp.robot.layouts import (BIN_XY, HANOI_BLOCKS, PEG_A, PEG_B, PEG_LENS, RELAY_SPOT, WEIGHT_CUBES,
                               scene_layout)
-from robomcp.perception import make_perception
-from robomcp.primitives.pick_place import _grasp_point, place
-from robomcp.primitives.rake import RAKE_TARGET_R
-from robomcp.primitives.weigh import WEIGH_MIN_R
-from robomcp.sim import LOOK_Q, SkillError, TabletopSim
+from robomcp.robot.perception import make_perception
+from robomcp.robot.primitives.pick_place import _grasp_point, place
+from robomcp.robot.primitives.rake import RAKE_TARGET_R
+from robomcp.robot.primitives.weigh import WEIGH_MIN_R
+from robomcp.robot.sim import LOOK_Q, SkillError, TabletopSim
 
 TASK = {t.key: t for t in TASKS}
 SEEDS = [1, 2, 3, 4, 5]

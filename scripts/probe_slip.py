@@ -9,7 +9,7 @@ item's own friction only counts if it has a higher priority (2 here).
 """
 import mujoco
 
-from robomcp.sim import MODEL_DIR, SkillError, TabletopSim
+from robomcp.robot.sim import MODEL_DIR, SkillError, TabletopSim
 
 LAYOUT = {"red_cube": (0.20, 0.08), "green_cube": (0.24, -0.08), "blue_cube": (0.15, -0.10)}
 

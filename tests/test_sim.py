@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from robomcp.sim import SkillError, TabletopSim
+from robomcp.robot.sim import SkillError, TabletopSim
 
 LAYOUT = {"red_cube": (0.20, 0.06), "green_cube": (0.24, -0.08), "blue_cube": (0.15, -0.10)}
 

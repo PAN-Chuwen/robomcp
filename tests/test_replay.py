@@ -10,9 +10,9 @@ import pytest
 
 import robomcp.server as server
 from robomcp.agent.harness import TRACE_VERSION
-from robomcp.agent.replay import compare, load_run, replay
-from robomcp.perception import make_perception
-from robomcp.sim import TabletopSim
+from robomcp.eval.replay import compare, load_run, replay
+from robomcp.robot.perception import make_perception
+from robomcp.robot.sim import TabletopSim
 
 CALLS = [("harness", "reset_scene", {"seed": 1}), ("harness", "get_scene", {}),
          ("executor", "pick", {"object_name": "red_cube"}), ("executor", "place_in_tray", {}),

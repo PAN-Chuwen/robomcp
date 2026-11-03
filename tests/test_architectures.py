@@ -15,7 +15,7 @@ from openai.types.chat.chat_completion_message_function_tool_call import (
 
 from robomcp.agent.harness import Harness, harness_config
 from robomcp.agent.llm import Usage
-from robomcp.agent.tasks import TASKS
+from robomcp.eval.tasks import TASKS
 
 TASK = {t.key: t for t in TASKS}
 

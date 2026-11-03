@@ -26,7 +26,7 @@ import math
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from robomcp.layouts import ARM_BASES, ARM_FACING
+from robomcp.robot.layouts import ARM_BASES, ARM_FACING
 
 if TYPE_CHECKING:
     from robomcp.agent.harness import Harness, RunResult

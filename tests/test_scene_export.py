@@ -5,8 +5,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from robomcp.scene_export import export
-from robomcp.sim import TabletopSim
+from robomcp.eval.scene_export import export
+from robomcp.robot.sim import TabletopSim
 
 
 @pytest.mark.parametrize("scene", ["tabletop", "kitting"])
