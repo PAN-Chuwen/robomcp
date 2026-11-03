@@ -1040,6 +1040,30 @@ sim worker 每个 episode 一个进程，环境通过 MCP 对外，外部 agent 
   - 碰到的已知问题：两个 agent 的抽屉里 `wait` 0.5 s 记成 101 步（第 43 条的"晚一步"）。这次没去检查补货里肥皂有没有被挤飞。
   - 还没解决：`Task` 没有感知字段，CLI 的 eval 不传感知，默认 `oracle`；用 LLM 跑 drawer_hidden / deep_bin / restock 时被柜顶、深槽、杯子挡住的东西在观测里直接可见（测试里这几个任务手动设成 seg-depth）。没有跑任何真实 LLM 的 eval。
 
+### 48. 经验库的实验：两句经验让 verify 在全新 seed 上从 26/40 到 39/40
+
+- **我的问题**："go 做吧开"（批准的计划里包括"记忆对比实验"）
+- **一开始的方案**：第 42 条的计划：`robomcp-agent learn` 跑 clutter seeds 1–10（4 个任务，40 集，colour-depth），冻结经验，在 seeds 11–20 上和第 39 条已有的 verify 结果（27/40，实验 ef5514a3）配对。
+- **遇到的问题**：
+  - 学习跑到第 12 集（seed 1–3）时磁盘被另一个 agent 的无限测试循环写满，`learn` 退出码 1。JSON 每集后重写，前 12 集的结果都在。
+  - 磁盘满时 colima 也停了，Postgres、MinIO、API、worker 都不在。
+  - 基线是前一天跑的。`gemini-flash-latest` 是别名，可能换了模型；代码也是另一个分支，指纹不同。只拿昨天的数配对，差异不能全算到经验头上。
+- **考虑过的方案**：
+  - 重跑 40 集学习（约 40 分钟）vs 用已有的 12 集：经验库从第 4 集起就稳定在两条，后面 8 集的蒸馏都被合并进这两条，没有新内容。选了用 12 集，在这里写明只用了 seed 1–3。
+  - 对照：只用昨天的 verify vs 同一天、同一份代码、同样 seed 再跑一次普通 verify：两个都跑，同日的作为主对照。
+- **最后的方案**：
+  - 经验库 `out/memory/verify-clutter.json`（feat/memory 工作树），两条经验：
+    1. 目标受阻时，应按由外到内顺序将障碍物提升并移放至避开出入口及通行区域的空旷处，防止阻挡通道，再尝试抓取。
+    2. 视野中未发现目标但存在遮盖物时，应先移开可能遮盖目标的物体进行排查，切勿直接上报不可行。
+  - 人工看过：没有坐标、seed、物体名；`dropped` 为空。
+  - 冻结成 agent 版本 `verify+lessons`（3aa53e28，内容哈希 1c17530f…），实验 c37b975c；同日对照实验 57356646（agent 版本仍是 `verify`，6a152b83）。两个实验同一个 suite 版本（11125bcb）、gemini-flash-latest、2 个 worker、feat/memory 的代码。
+- **数据**：
+  - verify + 经验 39/40 vs 同日 verify 26/40，配对 13:0，p = 0.00024；tokens / 集 78k vs 144k。
+  - 分任务（同日 verify → 经验）：hidden_plain 0/10 → 10/10（7k → 44k tokens，原来直接报"找不到"）；unblock 8/10 → 10/10（147k → 86k）；clutter_order 8/10 → 9/10（343k → 133k）；hidden 10/10 → 10/10。
+  - 同日 verify vs 前一天 verify：26/40 vs 27/40，2:3，p = 1。模型漂移的担心没有成立。
+  - 学习成本：12 集 1.48M prompt tokens（缓存命中 1.05M），蒸馏 19 次调用 9.7k prompt tokens。
+  - 限制：经验来自同样 4 个任务的其他 seed，第二条几乎就是 hidden_plain 的解法写成了文字，所以这是跨 seed 的迁移，不是跨任务。world_model 在同一组 seed 上 38/40，只要 0.45k tokens。
+
 ## 面试可能问到的
 
 - **为什么不让 LLM 直接控制关节？** 见第 1 条。分层（System 2 规划 + System 1 执行）也是业界主流（Gemini Robotics-ER + VLA、π0.5、GR00T N1）。
