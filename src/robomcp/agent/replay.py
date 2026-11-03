@@ -8,10 +8,15 @@ calls in the same order on a fresh simulator (same seed, same failure injection)
 observation and the truth with the log: MuJoCo is deterministic, so any difference means the run is not
 reproducible (different MuJoCo version, changed skill code, or hidden state). The first differing step is
 reported as the divergence point.
+
+Scenes with several arms: each agent group's calls are re-issued in their logged order by one task per group,
+through the same lockstep clock (robomcp.server.Clock), so every call starts at the step its group's decisions
+put it at, and the replayed start and end steps are checked against the log along with each arm's gripper.
 """
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import math
@@ -106,9 +111,56 @@ def compare(logged: object, replayed: object) -> tuple[float, list[str]]:
         drift = max(drift, math.dist(o["position"], r["position"]))
         if o["in_tray"] != r["in_tray"]:
             mismatches.append(f"{o['name']}.in_tray: {o['in_tray']} -> {r['in_tray']}")
-    if a["gripper"]["holding"] != b["gripper"]["holding"]:
-        mismatches.append(f"holding: {a['gripper']['holding']} -> {b['gripper']['holding']}")
+    held_a, held_b = _holding(a), _holding(b)
+    for arm, held in held_a.items():
+        if held != held_b.get(arm):
+            mismatches.append(f"holding{f'[{arm}]' if arm else ''}: {held} -> {held_b.get(arm)}")
     return drift, mismatches
+
+
+def _holding(scene: dict) -> dict[str, object]:
+    """What each gripper holds: {"": ...} for a single arm's `gripper`, by arm key for `grippers`."""
+    if "grippers" in scene:
+        return {k: g["holding"] for k, g in scene["grippers"].items()}
+    return {"": scene["gripper"]["holding"]}
+
+
+TIMING = ("start_step", "end_step", "calls")  # logged by the clock; older logs have none of them
+
+
+class _Capture:
+    """Stands in for the episode log while replaying: what each re-issued call returned, the truth right then, and
+    the frames of its motion."""
+
+    def __init__(self, sim: TabletopSim, render: bool) -> None:
+        self.sim, self.render, self.records = sim, render, []
+
+    def shot(self) -> list:
+        if not self.render:
+            return []
+        frames = self.sim.frames[::2] + [self.sim.render()]  # 12.5 fps of motion, then the scene after the call
+        self.sim.frames.clear()
+        return frames
+
+    def step(self, tool: str, args: dict, observation: object, **meta) -> None:
+        if not isinstance(observation, (dict, list, str, int, float, bool, type(None))):
+            observation = f"<{type(observation).__name__}>"
+        self.sim.take_events()
+        self.records.append({"tool": tool, "observation": observation, "meta": meta, "frames": self.shot(),
+                             "truth": json.loads(json.dumps(self.sim.truth()))})  # tuples -> lists, like the log
+
+
+def _check(step: Step, got: dict) -> None:
+    rec = step.logged
+    step.observation, step.truth = got["observation"], got["truth"]
+    d_obs, m_obs = compare(rec["observation"], step.observation)
+    d_truth, m_truth = compare(rec["truth"], step.truth)
+    step.drift_m = max(d_obs, d_truth)
+    step.mismatches = [f"observed {m}" for m in m_obs] + [f"true {m}" for m in m_truth]
+    if got["tool"] != step.name:
+        step.mismatches.insert(0, f"call order: {step.name} -> {got['tool']}")
+    step.mismatches += [f"{k}: {rec[k]} -> {got['meta'].get(k)}" for k in TIMING
+                        if k in rec and json.loads(json.dumps(got["meta"].get(k))) != rec[k]]
 
 
 def _jpeg(frame) -> bytes:
@@ -136,23 +188,29 @@ async def replay(path: Path, render: bool = True) -> Replay:
     sim.perception = make_perception(cfg["mode"], cfg.get("depth_noise_m", 0.0),
                                      tuple(cfg.get("extrinsic", (0.0, 0.0, 0.0, 0.0))))  # type: ignore[arg-type]
 
-    steps, frames = [], []
-    for rec in logged:
-        step = Step(rec["step"], rec["tool"], rec["args"], rec)
-        if rec["tool"] not in SKIPPED:
-            out = await getattr(server, rec["tool"])(**rec["args"])
-            step.observation = json.loads(json.dumps(out)) if isinstance(out, dict) else f"<{type(out).__name__}>"
-            step.truth = json.loads(json.dumps(sim.truth()))  # tuples -> lists, like the logged JSON
-            d_obs, m_obs = compare(rec["observation"], step.observation)
-            d_truth, m_truth = compare(rec["truth"], step.truth)
-            step.drift_m = max(d_obs, d_truth)
-            step.mismatches = [f"observed {m}" for m in m_obs] + [f"true {m}" for m in m_truth]
-        if render:
-            shot = sim.frames[::2] + [sim.render()]  # 12.5 fps of motion, then the scene after the call
-            sim.frames.clear()
+    server.clock = server.Clock()
+    cap = _Capture(sim, render)
+    server.episode = cap  # type: ignore[assignment]
+    steps = [Step(rec["step"], rec["tool"], rec["args"], rec) for rec in logged]
+    frames: list[bytes] = []
+    if len(episode.get("arms", ["a"])) > 1:
+        replayed = await _replay_groups(steps, cap)
+        for step in steps:
+            shot = replayed[step.index]["frames"] if step.index in replayed else []
             step.frames = list(range(len(frames), len(frames) + len(shot)))
             frames += [_jpeg(f) for f in shot]
-        steps.append(step)
+    else:
+        for step in steps:
+            if step.name in SKIPPED:
+                step.frames = list(range(len(frames), len(frames) + len(shot := cap.shot())))
+                frames += [_jpeg(f) for f in shot]
+                continue
+            await getattr(server, step.name)(**step.args)
+            got = cap.records[-1]
+            _check(step, got)
+            step.frames = list(range(len(frames), len(frames) + len(got["frames"])))
+            frames += [_jpeg(f) for f in got["frames"]]
+    server.episode = None
 
     scored = next((e for e in events if e["kind"] == "scored_steps"), None)
     task = next((t for t in TASKS if t.goal == events[0]["goal"]), None)
@@ -160,6 +218,45 @@ async def replay(path: Path, render: bool = True) -> Replay:
     if task and scored and max(scored["before"], scored["after"]) < len(steps):
         success = task.check(steps[scored["before"]].truth, steps[scored["after"]].truth)
     return Replay(path, events, episode, steps, frames, success)
+
+
+async def _replay_groups(steps: list[Step], cap: _Capture) -> dict[int, dict]:
+    """Several arms: reset_scene is a barrier; between resets, one task per group re-issues that group's calls in
+    order. Rejected calls changed nothing and are not re-issued; nor are look and the recording tools."""
+    issued = [s for s in steps if s.name == "reset_scene"
+              or (s.logged.get("group") is not None and not s.logged.get("rejected"))]
+
+    async def run_group(g: int, seq: list[Step]) -> None:
+        for step in seq:
+            await getattr(server, step.name)(**step.args)
+        if not server.clock.ended[g]:  # the log stops here for this group: it no longer holds the clock
+            server.clock.end_group(g)
+
+    segment: list[Step] = []
+
+    async def flush() -> None:
+        by_group: dict[int, list[Step]] = {}
+        for step in segment:
+            by_group.setdefault(step.logged["group"], []).append(step)
+        await asyncio.gather(*(run_group(g, seq) for g, seq in sorted(by_group.items())))
+        segment.clear()
+
+    for step in issued:
+        if step.name == "reset_scene":
+            await flush()
+            await server.reset_scene(**step.args)
+        else:
+            segment.append(step)
+    await flush()
+    for step, got in zip(issued, cap.records):
+        _check(step, got)
+    replayed = {step.index: got for step, got in zip(issued, cap.records)}
+    for step in issued[len(cap.records):]:
+        step.mismatches = ["not replayed"]
+    for step in steps:
+        if step.truth is None:  # not re-issued: what the log says
+            step.observation, step.truth = step.logged["observation"], step.logged["truth"]
+    return replayed
 
 
 def write_viewer(rep: Replay, out_dir: Path | None = None) -> Path:
