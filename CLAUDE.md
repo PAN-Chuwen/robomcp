@@ -24,8 +24,8 @@ robomcp/
 ├── tests/
 │   ├── test_architectures.py       # code, dsh, hierarchical and world_model driven by a scripted model
 │   ├── test_clutter.py             # a cup hides an item until lifted; a box behind an item must be moved first
-│   ├── test_hard_tasks.py          # weights / rake / drawer cells: scripted policies per seed, naive ones fail;
-│                                   #   place_on at level 4
+│   ├── test_hard_tasks.py          # weights / rake / drawer / hanoi / deep bin / restock cells: scripted policies per
+│                                   #   seed succeed, naive ones fail; place_on at level 4
 │   ├── test_kitting.py             # cluttered layouts, orders checked from truth, infeasible needs a report
 │   ├── test_multi_arm.py           # two-arm cell: per-arm IK reach, scheduler (simultaneous, deterministic,
 │                                   #   arm_busy), handover through the lens, arm-arm contacts
@@ -36,7 +36,7 @@ robomcp/
 │   └── test_sim.py                 # grasp signal, failure codes, stall detection, IK budget, contacts
 └── src/robomcp/
     ├── sim.py                      # TabletopSim: scenes (tabletop | kitting | clutter | cell | cell_weights |
-    │                               #   cell_rake | cell_drawer), arms as objects (Arm: prefix, base pose, qpos/ctrl
+    │                               #   cell_rake | cell_drawer | cell_hanoi | cell_bin | cell_restock), arms as objects (Arm: prefix, base pose, qpos/ctrl
     │                               #   addresses), mink IK in the arm's frame, skills as step generators (pick/place,
     │                               #   place_on, weigh, grip_handle / pull / release, rake) + lockstep scheduler (start /
     │                               #   advance, Job), trays and drawers found by geom name, stall detection, contact
@@ -54,7 +54,9 @@ robomcp/
     │                               #   each other 0.55 m apart, table, top camera), cell.xml (cubes in A's region,
     │                               #   tote in B's), cell_weights.xml (look-alike 20 g / 100 g cubes, tote_a, tote_b),
     │                               #   cell_rake.xml (cube out of reach, rake on a rack), cell_drawer.xml (spring
-    │                               #   drawer with a cube inside, tote in B's region)
+    │                               #   drawer with a cube inside, tote in B's region), cell_hanoi.xml (34 / 28 / 22 mm
+    │                               #   blocks, pegs marked on the table), cell_bin.xml (three cubes in a deep channel),
+    │                               #   cell_restock.xml (drawer, cup over an item, look-alike weights, soap, two totes)
     └── agent/
         ├── llm.py                  # OpenAI-compatible client (DeepSeek / Gemini), token + cache accounting
         ├── harness.py              # Harness: executor loop, planner and verifier sub-agents, traces; config axes
@@ -232,7 +234,14 @@ API key: `DEEPSEEK_API_KEY` or `GEMINI_API_KEY` in `.env` (gitignored); on macOS
   `release()` (any other move while gripping: `holding_handle`), `rake(name)` (`in_reach` if pickable already). Scenes
   with several trays report `trays` by name and each object's `container` (no `tray` / `distance_to_tray_m`); scenes
   with drawers add `drawers` (handle, `open_m`, `opens_toward`). Trays are bodies with a `<body>_floor` geom, drawers
-  slide-joint bodies with a `<body>_handle` geom; a layout entry may carry a support height (`(x, y, yaw, z)`).
+  slide-joint bodies with a `<body>_handle` geom; a layout entry may carry a support height (`(x, y, yaw, z)`). A scene
+  may have no tray (Hanoi).
+- Cell rules (`sim.cell_rules`, multi-arm scenes only; single-arm scenes must stay bit-identical for old logs): the
+  grasp point shifts along the base -> object line so the fixed jaw (20 mm base-side of the tip) clears wide blocks by
+  8 mm; pick / place carry 2 cm over the tallest perceived item and fall back to lower hovers when out of reach; wide
+  blocks are released with 8 mm to spare. Task rules the physics does not enforce go in `setup["rules"]`
+  (`no_larger_on_smaller`): the sim records `rule_violations` in truth after every skill and observation, so checks
+  that only see the final state still catch a rule broken on the way.
 - MCP SDK v2 exposes tool schemas as `input_schema` (not `inputSchema`).
 - `reset(seed)` seeds the failure-injection RNG; same seed + same actions reproduce the same failures (seed 1 slips on the first placement — used for demos).
 - When changing harness prompts or tools, rerun the eval in both the ideal and the delayed-failure setting and report the numbers as they are.
