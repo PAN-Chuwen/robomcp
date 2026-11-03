@@ -27,7 +27,12 @@ TRACE_DIR = PROJECT_ROOT / "out" / "traces"
 # in the environment's own episode log (<run>.env.jsonl: observation + ground truth per call), which is what
 # scoring and replay (robomcp.agent.replay) read.
 TRACE_VERSION = 3
-HIDDEN_TOOLS = {"look", "start_recording", "save_recording", "reset_scene"}  # harness-only or not text-model friendly
+# Harness-only or not text-model friendly. end_agent and run_parallel are the harness's side of the lockstep clock
+# (robomcp.server): the harness ends its agent's group and batches parallel tool calls itself.
+HIDDEN_TOOLS = {"look", "start_recording", "save_recording", "reset_scene", "end_agent", "run_parallel"}
+MULTI_ARM_TOOLS = {"park", "wait"}  # shown only in scenes with several arms; with one arm `arm` is hidden too
+SKILL_TOOLS = {"pick", "place_in_tray", "place_at", "move_to", "set_gripper", "go_home", "park"}  # run_parallel-able
+ARM_TOOLS = SKILL_TOOLS | {"get_scene", "report_infeasible", "wait", "end_agent"}  # take `arm`
 
 EXECUTOR_PROMPT = """你控制一台桌面机械臂（MuJoCo 仿真）。坐标单位是米：+x 向前，+y 向左，z 向上，桌面 z=0。
 规则：
@@ -131,6 +136,19 @@ def _server_params(episode_log: Path, live: bool, slip: float = 0.0,
     return StdioServerParameters(command=sys.executable, args=["-m", "robomcp.server"], env=env)
 
 
+def model_tools(mcp_tools, multi_arm: bool) -> list[dict]:
+    """The robot tools the model sees. With one arm: no park / wait and no `arm` parameter, so the tool list is
+    exactly what it was before arms existed (single-arm evals stay comparable)."""
+    tools = mcp_to_openai_tools(mcp_tools, HIDDEN_TOOLS | (set() if multi_arm else MULTI_ARM_TOOLS))
+    if not multi_arm:
+        for t in tools:
+            params = t["function"]["parameters"]
+            params.get("properties", {}).pop("arm", None)
+            if "arm" in params.get("required", []):
+                params["required"].remove("arm")
+    return tools
+
+
 def _text(result) -> str:
     parts = [c.text for c in result.content if hasattr(c, "text")]
     return "\n".join(parts) if parts else str(result)
@@ -162,6 +180,7 @@ class RunResult:
     failures: list = field(default_factory=list)  # (step, tool, failure code) of every failed robot call
     reported: str | None = None  # the last report_infeasible reason, as the harness saw it go out
     think_calls: int = 0  # orchestrator: consult_planner / verify / inspect_image calls
+    sim_seconds: float = 0.0  # the simulated clock when the episode ended (makespan; thinking costs no sim time)
 
 
 class Harness:
@@ -185,6 +204,7 @@ class Harness:
             self.llm_exec = LLM(model=self.config["executor_model"])
             self.llm_exec.usage = self.llm.usage
         self.trace_dir = trace_dir
+        self.arms: list[str] | None = None  # set per run: the scene's arms when it has several, else None
 
     # ------------------------------------------------------------------ utils
 
@@ -236,12 +256,15 @@ class Harness:
     # ----------------------------------------------------------------- the loop
 
     async def _call(self, robot: Client, res: RunResult, name: str, args: dict, by: str = "harness",
-                    raw: bool = False):
+                    raw: bool = False, arm: str | None = None):
         """Call a robot tool and log it with its episode step; `by` is "executor" or "harness".
 
         Every robot call must go through here: the step numbers tie the trace to the episode log.
-        Returns the text of the result, or the MCP result itself with raw=True (images).
+        With several arms, a tool that takes `arm` gets `arm` (default: this agent's first arm) unless the args
+        name one. Returns the text of the result, or the MCP result itself with raw=True (images).
         """
+        if self.arms and name in ARM_TOOLS and "arm" not in args:
+            args = {**args, "arm": arm or self.arms[0]}
         result = await robot.call_tool(name, args)
         out = _text(result)
         step, res.robot_steps = res.robot_steps, res.robot_steps + 1
@@ -249,7 +272,9 @@ class Harness:
             parsed = _json(out)
         except json.JSONDecodeError:
             parsed = {}
-        if parsed.get("ok") is False:
+        if name == "run_parallel" and "results" in parsed:
+            res.failures += [(step, r["tool"], r["error"]) for r in parsed["results"] if not r["ok"]]
+        elif parsed.get("ok") is False:
             res.failures.append((step, name, parsed.get("error")))
         if name == "report_infeasible":
             res.reported = str(args.get("reason", ""))
@@ -288,18 +313,46 @@ class Harness:
                                      "如果任务确实已经完成，简短确认；否则继续操作。"})
                     continue
                 return msg.content or ""
-            for call in msg.tool_calls:
-                name, args = call.function.name, json.loads(call.function.arguments or "{}")
-                if name in handlers:
-                    out = await handlers[name](args)
+            calls = [(c.id, c.function.name, json.loads(c.function.arguments or "{}")) for c in msg.tool_calls]
+            i = 0
+            while i < len(calls):
+                # Several arms: consecutive skill calls in one message start together, as one run_parallel.
+                j = i
+                while (self.arms and len(self.arms) > 1 and j < len(calls) and calls[j][1] in SKILL_TOOLS
+                       and calls[j][1] not in handlers):
+                    j += 1
+                batch = calls[i:j] if j - i >= 2 else calls[i : i + 1]
+                i += len(batch)
+                if len(batch) > 1:
+                    outs = await self._parallel(robot, res, [(n, a) for _, n, a in batch])
+                    res.tool_calls += len(batch)
+                    acted = True
+                elif batch[0][1] in handlers:
+                    outs = [await handlers[batch[0][1]](batch[0][2])]
                 else:
-                    out = self._with_hint(await self._call(robot, res, name, args, by="executor"))
+                    _, name, args = batch[0]
+                    outs = [await self._call(robot, res, name, args, by="executor")]
                     res.tool_calls += 1
                     acted = acted or name not in ("get_scene", "report_infeasible")
-                    if on_result:
-                        out += on_result(name, args, out)
-                messages.append({"role": "tool", "tool_call_id": call.id, "content": out})
+                for (call_id, name, args), out in zip(batch, outs):
+                    if name not in handlers:
+                        out = self._with_hint(out)
+                        if on_result:
+                            out += on_result(name, args, out)
+                    messages.append({"role": "tool", "tool_call_id": call_id, "content": out})
         return "(max turns reached, stopped)"
+
+    async def _parallel(self, robot: Client, res: RunResult, calls: list[tuple[str, dict]]) -> list[str]:
+        """Skill calls the model issued together, started at the same sim step (run_parallel); one result text per
+        call, each with the scene after the last one finished."""
+        assert self.arms
+        subs = [{"tool": name, "args": {**args, "arm": args.get("arm", self.arms[0])}} for name, args in calls]
+        out = await self._call(robot, res, "run_parallel", {"calls": subs}, by="executor")
+        parsed = _json(out)
+        if "results" not in parsed:  # refused as a whole (unknown arm, arms of another agent)
+            return [out] * len(calls)
+        return [json.dumps({"ok": r["ok"], "message": r["message"], "error": r["error"], "scene": parsed["scene"]},
+                           indent=2, ensure_ascii=False) for r in parsed["results"]]
 
     def _with_hint(self, out: str) -> str:
         """Guided recovery: append what the failure code usually calls for."""
@@ -322,23 +375,31 @@ class Harness:
         self._log(res, "start", goal=goal, mode=self.mode, config=self.config, seed=seed, slip=self.slip,
                   slip_mode=self.slip_mode, perception=self.perception, scene=self.scene, trace_version=TRACE_VERSION, episode_log=Path(res.episode_log).name,
                   mujoco=mujoco.__version__, model=self.llm.model)
+        self.arms = None
         async with Client(_server_params(Path(res.episode_log), self.live, self.slip, self.slip_mode,
                                          self.perception, self.scene, self.scenario)) as robot:
-            tools = mcp_to_openai_tools((await robot.list_tools()).tools, HIDDEN_TOOLS)
-            await self._call(robot, res, "reset_scene", {"seed": seed} if seed is not None else {})
+            reset = _json(await self._call(robot, res, "reset_scene", {"seed": seed} if seed is not None else {}))
+            grippers = reset.get("scene", {}).get("grippers")
+            self.arms = list(grippers) if grippers else None  # one central agent: every arm, one group
+            tools = model_tools((await robot.list_tools()).tools, multi_arm=self.arms is not None)
             if record:
                 await self._call(robot, res, "start_recording", {})
             scene = await self._call(robot, res, "get_scene", {})
             res.scene_before, before = json.loads(scene), res.robot_steps - 1
 
             await self._solve(robot, tools, goal, scene, res)
+            if self.arms:  # the agent is done: its group no longer holds the lockstep clock
+                await self._call(robot, res, "end_agent", {})
 
             res.scene_after, after = json.loads(await self._call(robot, res, "get_scene", {})), res.robot_steps - 1
             if record:
                 saved = await self._call(robot, res, "save_recording", {"filename": record})
                 self._log(res, "recording", info=saved)
-        steps = [r for r in map(json.loads, Path(res.episode_log).read_text().splitlines()) if r["kind"] == "step"]
+        log = [json.loads(line) for line in Path(res.episode_log).read_text().splitlines()]
+        steps = [r for r in log if r["kind"] == "step"]
         res.truth_before, res.truth_after = steps[before]["truth"], steps[after]["truth"]
+        ends = [r["end_step"] for r in steps if "end_step" in r]
+        res.sim_seconds = round(max(ends) * log[0].get("timestep", 0.005), 3) if ends else 0.0
         self._log(res, "scored_steps", before=before, after=after)
         return self._finish(res, t0)
 
@@ -378,6 +439,7 @@ class Harness:
         res.seconds = round(time.time() - t0, 1)
         u = self.llm.usage
         self._log(res, "done", final=res.final_text, tool_calls=res.tool_calls, seconds=res.seconds,
+                  sim_seconds=res.sim_seconds,
                   model_calls=u.calls, prompt_tokens=u.prompt, cache_hit_rate=round(u.hit_rate, 3))
         with Path(res.trace_path).open("w") as f:
             for e in res.events:
