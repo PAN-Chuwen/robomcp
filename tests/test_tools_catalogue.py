@@ -1,4 +1,4 @@
-"""The tool catalogue (robomcp.tools) and what the MCP server actually serves must agree: one tool, one set of facts."""
+"""The tool catalogue (robomcp.server.tools) and what the MCP server actually serves must agree: one tool, one set of facts."""
 
 from __future__ import annotations
 
@@ -7,9 +7,9 @@ import inspect
 
 from mcp.client import Client
 
-import robomcp.server as server
+import robomcp.server.app as server
 from robomcp.robot import primitives, safety
-from robomcp.tools import CATALOGUE, GATED_TOOLS, MOTION_TOOLS, TOOLS
+from robomcp.server.tools import CATALOGUE, MOTION_TOOLS, TOOLS
 
 
 def _served() -> dict[str, dict]:
@@ -41,6 +41,7 @@ def test_arm_flag_matches_the_served_schemas():
         assert ("arm" in schema.get("properties", {})) == TOOLS[name].arm, name
 
 
-def test_the_safety_gate_checks_exactly_the_gated_tools():
-    assert safety.GATED_TOOLS == GATED_TOOLS == {"move_to", "place_at", "pull"}
-    assert GATED_TOOLS <= set(MOTION_TOOLS)
+def test_the_safety_gate_checks_motion_tools_that_carry_free_coordinates():
+    # the gate's own rule (robot side); every tool it checks must be a motion tool the server serves
+    assert safety.GATED_TOOLS == {"move_to", "place_at", "pull"}
+    assert safety.GATED_TOOLS <= set(MOTION_TOOLS)

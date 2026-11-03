@@ -16,7 +16,7 @@ import pytest
 from mcp.client import Client
 from openai.types.chat import ChatCompletionMessage
 
-import robomcp.server as server
+import robomcp.server.app as server
 from robomcp.agent.harness import Harness
 from robomcp.agent.llm import Usage
 from robomcp.eval.replay import replay
@@ -56,8 +56,8 @@ def _log(path: Path) -> list[dict]:
 
 @pytest.mark.parametrize("scene", sorted(LAYOUTS))
 def test_reset_scene_lays_out_a_cell_task_scene_from_its_seed(scene):
-    sim = server.sim = _sim(scene)
-    server.clock, server.episode = server.Clock(), None
+    sim = server.env.sim = _sim(scene)
+    server.env.clock, server.env.episode = server.Clock(server.env), None
     out = run(server.reset_scene(seed=3))
     truth = {o["name"]: o["position"] for o in sim.truth()["objects"]}
     layout = scene_layout(scene, 3)
@@ -308,9 +308,9 @@ def episode(key: str, seed: int, tmp_path: Path, policy=None,
     sim.perception = make_perception(PERCEPTION.get(key, "oracle"))
     sim.slip, sim.slip_mode = 0.0, "immediate"
     sim.setup, sim.coworker_after = task.scenario.get("setup", {}), int(task.scenario.get("coworker_after", 0))
-    server.sim, server.clock = sim, server.Clock()
+    server.env.sim, server.env.clock = sim, server.Clock(server.env)
     log = tmp_path / f"{key}-{seed}.env.jsonl"
-    server.episode = server.EpisodeLog(log)
+    server.env.episode = server.EpisodeLog(log, server.env.sim)
 
     async def go():
         async with Client(server.server, mode="legacy") as client:
@@ -326,7 +326,7 @@ def episode(key: str, seed: int, tmp_path: Path, policy=None,
     try:
         run(go())
     finally:
-        server.episode = None
+        server.env.episode = None
     steps = [r for r in _log(log) if r["kind"] == "step"]
     trace = tmp_path / f"{key}-{seed}.jsonl"
     trace.write_text("\n".join(json.dumps(e, ensure_ascii=False) for e in [

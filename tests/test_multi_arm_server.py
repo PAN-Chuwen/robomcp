@@ -19,7 +19,7 @@ from openai.types.chat.chat_completion_message_function_tool_call import (
     Function,
 )
 
-import robomcp.server as server
+import robomcp.server.app as server
 from robomcp.robot import safety
 from robomcp.agent.harness import TRACE_VERSION, Harness
 from robomcp.agent.llm import Usage
@@ -55,11 +55,11 @@ def cell_sim():
 
 @pytest.fixture
 def cell(cell_sim):
-    server.sim, server.episode, server.clock = cell_sim, None, server.Clock()
+    server.env.sim, server.env.episode, server.env.clock = cell_sim, None, server.Clock(server.env)
     cell_sim.slip, cell_sim.slip_mode = 0.0, "immediate"
     cell_sim.take_events()
     yield cell_sim
-    server.episode = None
+    server.env.episode = None
 
 
 def direct(name: str, **args) -> asyncio.Future:
@@ -128,7 +128,7 @@ def test_two_agents_hand_over_through_one_mcp_session(cell, tmp_path):
         async with Client(server.server, mode="legacy") as client:
             return await _handover(remote(client))
 
-    server.episode = server.EpisodeLog(tmp_path / "ep.env.jsonl")
+    server.env.episode = server.EpisodeLog(tmp_path / "ep.env.jsonl", server.env.sim)
     a, b = run(go())
     assert all(r["ok"] for r in a + b if "ok" in r)
     seen = _obj(b[-4], "red_cube")["position"]  # b's last look before its pick
@@ -146,7 +146,7 @@ def test_two_agents_hand_over_through_one_mcp_session(cell, tmp_path):
 def test_results_do_not_depend_on_when_requests_arrive(cell, tmp_path):
     logs = []
     for i, delay in enumerate([0.0, 0.02]):
-        server.episode = server.EpisodeLog(tmp_path / f"{i}.env.jsonl")
+        server.env.episode = server.EpisodeLog(tmp_path / f"{i}.env.jsonl", server.env.sim)
         run(_handover(direct, delay))
         logs.append((tmp_path / f"{i}.env.jsonl").read_text())
     assert logs[0] == logs[1]  # every observation, truth, pose frame, start and end step
@@ -167,7 +167,7 @@ def test_a_call_waits_for_the_other_group_to_decide(cell, tmp_path):
         await direct("end_agent", arm="b")
         return t0, await pick
 
-    server.episode = server.EpisodeLog(tmp_path / "ep.env.jsonl")
+    server.env.episode = server.EpisodeLog(tmp_path / "ep.env.jsonl", server.env.sim)
     t0, picked = run(go())
     assert picked["ok"]
     by_tool = {s["tool"]: s for s in _log_steps(tmp_path / "ep.env.jsonl")}
@@ -195,7 +195,7 @@ def test_wait_lets_exactly_that_much_sim_time_pass(cell, tmp_path):
         await direct("reset_scene")
         return await direct("wait", seconds=2.0, arm="b"), await direct("wait", seconds=-1, arm="a")
 
-    server.episode = server.EpisodeLog(tmp_path / "ep.env.jsonl")
+    server.env.episode = server.EpisodeLog(tmp_path / "ep.env.jsonl", server.env.sim)
     waited, bad = run(go())
     assert waited["ok"] and "scene" in waited
     step = _log_steps(tmp_path / "ep.env.jsonl")[1]
@@ -214,7 +214,7 @@ def test_run_parallel_moves_both_arms_on_the_same_ticks(cell, tmp_path):
         one_by_one = [await direct(m["tool"], **m["args"]) for m in moves]
         return together, one_by_one
 
-    server.episode = log = server.EpisodeLog(tmp_path / "ep.env.jsonl")
+    server.env.episode = log = server.EpisodeLog(tmp_path / "ep.env.jsonl", server.env.sim)
     together, one_by_one = run(go())
     assert together["ok"] and all(r["ok"] for r in one_by_one)
     ra, rb = together["results"]
@@ -250,7 +250,7 @@ def test_rejected_calls_change_nothing(cell, tmp_path):
         scene = await direct("get_scene", arm="a")  # instant calls still work after the end
         return unknown, mixed, busy, ended, scene
 
-    server.episode = server.EpisodeLog(tmp_path / "ep.env.jsonl")
+    server.env.episode = server.EpisodeLog(tmp_path / "ep.env.jsonl", server.env.sim)
     unknown, mixed, busy, ended, scene = run(go())
     assert [r["error"] for r in (unknown, mixed, busy, ended)] == ["unknown_arm", "invalid_args", "group_busy",
                                                                     "agent_ended"]
@@ -289,14 +289,14 @@ def test_replay_reproduces_a_cell_episode_with_a_delayed_slip(cell, tmp_path):
     tote."""
     cell.slip, cell.slip_mode = 1.0, "delayed"
     log = tmp_path / "run.env.jsonl"
-    server.episode = server.EpisodeLog(log)
+    server.env.episode = server.EpisodeLog(log, server.env.sim)
 
     async def go():
         a, b = await _handover(direct)
         return a, b, await direct("get_scene", arm="a")
 
     a, b, after = run(go())
-    server.episode = None
+    server.env.episode = None
     assert all(r["ok"] for r in a + b if "ok" in r)  # every place looked fine
     seen = _obj(b[-4], "red_cube")["position"]  # b's last look before its pick
     assert math.dist(seen[:2], LENS) > 0.1  # a's place slipped after it returned: not on the shared spot

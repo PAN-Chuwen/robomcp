@@ -12,10 +12,9 @@ from __future__ import annotations
 
 import math
 
-from robomcp.tools import GATED_TOOLS  # move_to, place_at, pull (robomcp.tools: the `gated` flag)
-
 # Box the gripper tip may be sent to (metres, the arm's base frame); the table surface is z = 0.
 WORKSPACE = {"x": (0.05, 0.33), "y": (-0.25, 0.28), "z": (0.005, 0.25)}
+GATED_TOOLS = frozenset({"move_to", "place_at", "pull"})  # the commands that carry free coordinates
 BASE_KEEPOUT_M = 0.10  # horizontal radius around the arm's base: targets inside it fold the arm into itself
 # pull(dx, dy) is a displacement of a gripped drawer handle, not a point: the same in every arm's frame. The cell's
 # drawers travel 8 cm; a longer pull drags the arm against the end stop or the cabinet (or, mistyped as a

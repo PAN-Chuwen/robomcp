@@ -1,4 +1,4 @@
-"""Motion primitives: the deterministic controllers behind the robot's motion tools (robomcp.tools).
+"""Motion primitives: the deterministic controllers behind the robot's motion tools (robomcp.server.tools).
 
 A primitive is a generator `fn(sim, arm, *args) -> Steps`. It sets the arm's controls and yields once per physics
 step it needs, so the lockstep scheduler can move several arms on one clock; it returns its result or raises

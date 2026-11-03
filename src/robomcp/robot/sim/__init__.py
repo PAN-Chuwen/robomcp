@@ -10,7 +10,7 @@ Layers, each a file, each calling only the ones above it in this list:
 - tabletop.py: TabletopSim. The whole simulator, plus a synchronous call per motion primitive.
 
 The motion primitives themselves (pick, place, rake, ...) live in robomcp.robot.primitives; the tools the model calls are
-listed in robomcp.tools and served by robomcp.server.
+listed in robomcp.server.tools and served by robomcp.server.
 """
 
 from robomcp.robot.sim.tabletop import TabletopSim

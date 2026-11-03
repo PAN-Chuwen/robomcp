@@ -8,7 +8,7 @@ import json
 import mujoco
 import pytest
 
-import robomcp.server as server
+import robomcp.server.app as server
 from robomcp.agent.harness import TRACE_VERSION
 from robomcp.eval.replay import compare, load_run, replay
 from robomcp.robot.perception import make_perception
@@ -21,13 +21,13 @@ CALLS = [("harness", "reset_scene", {"seed": 1}), ("harness", "get_scene", {}),
 
 def _record(path, slip=0.0, slip_mode="immediate", perception=None):
     """Drive the server tools like the harness does: a v3 trace plus the environment's episode log (no LLM)."""
-    sim = server.sim = TabletopSim()
+    sim = server.env.sim = TabletopSim()
     sim._live_dir = None
     sim.slip, sim.slip_mode = slip, slip_mode
     if perception:
         sim.perception = perception
     log = path.with_name(path.stem + ".env.jsonl")
-    server.episode = server.EpisodeLog(log)
+    server.env.episode = server.EpisodeLog(log, server.env.sim)
     events = [{"kind": "start", "goal": "把红色方块放进托盘", "mode": "bare", "seed": 1, "slip": slip,
                "slip_mode": slip_mode, "trace_version": TRACE_VERSION, "episode_log": log.name,
                "mujoco": mujoco.__version__}]
@@ -36,7 +36,7 @@ def _record(path, slip=0.0, slip_mode="immediate", perception=None):
         events.append({"kind": "tool" if by == "executor" else "harness_call", "name": name, "args": args,
                        "step": step})
     events.append({"kind": "scored_steps", "before": 1, "after": len(CALLS) - 1})
-    server.episode = None
+    server.env.episode = None
     path.write_text("\n".join(json.dumps(e, ensure_ascii=False) for e in events))
     return log
 

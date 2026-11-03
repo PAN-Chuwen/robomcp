@@ -8,7 +8,7 @@ import math
 
 import pytest
 
-import robomcp.server as server
+import robomcp.server.app as server
 from robomcp.eval.tasks import TASKS
 from robomcp.robot.perception import make_perception
 from robomcp.robot.sim import TabletopSim
@@ -18,12 +18,12 @@ TASK = {t.key: t for t in TASKS}
 
 @pytest.fixture
 def clutter():
-    sim = server.sim = TabletopSim(scene="clutter")
+    sim = server.env.sim = TabletopSim(scene="clutter")
     sim._live_dir = None
     sim.perception = make_perception("colour-depth")
-    server.episode = None
+    server.env.episode = None
     yield sim
-    server.sim = TabletopSim()
+    server.env.sim = TabletopSim()
 
 
 def _call(name, **args):

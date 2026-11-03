@@ -21,7 +21,7 @@ from mcp.client import Client
 from mcp.client.stdio import StdioServerParameters
 
 from robomcp.agent.llm import LLM, PROJECT_ROOT, Usage, mcp_to_openai_tools
-from robomcp.tools import ARM_TOOLS, MOTION_TOOLS, MULTI_ARM_TOOLS
+from robomcp.server.tools import ARM_TOOLS, MOTION_TOOLS, MULTI_ARM_TOOLS
 
 TRACE_DIR = PROJECT_ROOT / "out" / "traces"
 # v3: the trace holds the agent side (plan, tool calls, verdicts); each robot call carries the index of its step
@@ -31,7 +31,7 @@ TRACE_VERSION = 3
 # Harness-only or not text-model friendly. end_agent and run_parallel are the harness's side of the lockstep clock
 # (robomcp.server): the harness ends its agent's group and batches parallel tool calls itself.
 HIDDEN_TOOLS = {"look", "start_recording", "save_recording", "reset_scene", "end_agent", "run_parallel"}
-# Which tools exist for two-arm scenes, move an arm, or take `arm` comes from the server's catalogue (robomcp.tools).
+# Which tools exist for two-arm scenes, move an arm, or take `arm` comes from the server's catalogue (robomcp.server.tools).
 # The two-arm tools (park, wait, place_on .. rake) are offered to the model only with several arms, so the single-arm
 # tool list stays as it was (evals stay comparable).
 

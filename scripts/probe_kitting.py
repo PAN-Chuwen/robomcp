@@ -9,15 +9,15 @@ import asyncio
 import sys
 from collections import Counter
 
-import robomcp.server as server
+import robomcp.server.app as server
 from robomcp.robot.perception import make_perception
 from robomcp.robot.sim import TabletopSim
 
 mode = sys.argv[1] if len(sys.argv) > 1 else "colour-depth"
-sim = server.sim = TabletopSim(scene="kitting")
+sim = server.env.sim = TabletopSim(scene="kitting")
 sim._live_dir = None
 sim.perception = make_perception(mode)
-server.episode = None
+server.env.episode = None
 codes: Counter[str] = Counter()
 packed: Counter[str] = Counter()
 SEEDS = range(1, 9)

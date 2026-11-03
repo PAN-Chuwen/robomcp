@@ -6,7 +6,7 @@ import asyncio
 
 import pytest
 
-import robomcp.server as server
+import robomcp.server.app as server
 from robomcp.robot import safety
 from robomcp.robot.sim import TabletopSim
 
@@ -31,7 +31,7 @@ def test_allows_safe_commands(tool, args):
 
 
 def test_blocked_command_does_not_move_the_arm():
-    sim = server.sim = TabletopSim()
+    sim = server.env.sim = TabletopSim()
     sim._live_dir = None
     before = sim.tip_position()
     out = asyncio.run(server.move_to(0.2, 0.0, -0.05))

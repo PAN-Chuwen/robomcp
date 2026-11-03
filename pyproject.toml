@@ -13,7 +13,7 @@ dependencies = [
 ]
 
 [project.scripts]
-robomcp-server = "robomcp.server:main"
+robomcp-server = "robomcp.server.app:main"
 robomcp-agent = "robomcp.apps.cli:main"
 
 [build-system]

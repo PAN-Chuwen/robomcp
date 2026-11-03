@@ -11,7 +11,7 @@ import math
 import pytest
 from mcp.client import Client
 
-import robomcp.server as server
+import robomcp.server.app as server
 from robomcp.robot import safety
 from robomcp.agent.harness import model_tools
 from robomcp.robot.perception import make_perception
@@ -42,7 +42,7 @@ def use(scene: str, perception: str = "oracle") -> TabletopSim:
     sim._live_dir = None
     sim.perception = make_perception(perception)
     sim.slip, sim.setup, sim.coworker_after = 0.0, {}, 0
-    server.sim, server.clock, server.episode = sim, server.Clock(), None
+    server.env.sim, server.env.clock, server.env.episode = sim, server.Clock(server.env), None
     return sim
 
 
@@ -77,7 +77,7 @@ def test_weigh_answers_grams_and_refuses_near_the_base():
     name, empty, near, close, weighed = run(go())
     assert empty["error"] == "not_holding" and near["ok"]
     assert close["error"] == "too_close_to_weigh" and f"{WEIGH_MIN_R} m" in close["message"]
-    true_g = 1000 * float(server.sim.model.body(name).mass[0])
+    true_g = 1000 * float(server.env.sim.model.body(name).mass[0])
     assert weighed["ok"] and abs(weighed["grams"] - 0.95 * true_g) < 0.06 * true_g + 3
     assert weighed["message"] == f"weighed {weighed['grams']} g" and "scene" in weighed
 
@@ -102,7 +102,7 @@ def test_run_parallel_weighs_with_both_arms_and_reports_each_reading():
     assert out["ok"] and [r["arm"] for r in out["results"]] == ["a", "b"]
     assert out["results"][0]["start_step"] == out["results"][1]["start_step"]
     for arm, r in zip("ab", out["results"]):
-        true_g = 1000 * float(server.sim.model.body(held[arm]["name"]).mass[0])
+        true_g = 1000 * float(server.env.sim.model.body(held[arm]["name"]).mass[0])
         assert abs(r["grams"] - 0.95 * true_g) < 0.06 * true_g + 3
 
 

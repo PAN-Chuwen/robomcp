@@ -10,7 +10,7 @@ reproducible (different MuJoCo version, changed skill code, or hidden state). Th
 reported as the divergence point.
 
 Scenes with several arms: each agent group's calls are re-issued in their logged order by one task per group,
-through the same lockstep clock (robomcp.server.Clock), so every call starts at the step its group's decisions
+through the same lockstep clock (robomcp.server.clock.Clock), so every call starts at the step its group's decisions
 put it at, and the replayed start and end steps are checked against the log along with each arm's gripper.
 """
 
@@ -25,7 +25,7 @@ from pathlib import Path
 
 from PIL import Image
 
-import robomcp.server as server
+import robomcp.server.app as server
 from robomcp.agent.harness import PROJECT_ROOT
 from robomcp.eval.tasks import TASKS
 from robomcp.robot.perception import make_perception
@@ -180,8 +180,8 @@ async def replay(path: Path, render: bool = True) -> Replay:
         print(f"warning: environment changed since recording ({', '.join(changed)}); steps may diverge")
     # The server's tools use its module-level `sim`; swap in a fresh one so the replay starts from scratch, and
     # detach the episode log so the replay does not overwrite the record it is checked against.
-    sim = server.sim = TabletopSim(record=render, render_size=(400, 300), scene=episode.get("scene", "tabletop"))
-    server.episode = None
+    sim = server.env.sim = TabletopSim(record=render, render_size=(400, 300), scene=episode.get("scene", "tabletop"))
+    server.env.episode = None
     sim._live_dir = None  # never pace to wall-clock time or write live frames during a replay
     sim.slip, sim.slip_mode = float(episode.get("slip") or 0), episode.get("slip_mode", "immediate")
     sim.setup, sim.coworker_after = episode.get("setup") or {}, int(episode.get("coworker_after") or 0)
@@ -189,9 +189,9 @@ async def replay(path: Path, render: bool = True) -> Replay:
     sim.perception = make_perception(cfg["mode"], cfg.get("depth_noise_m", 0.0),
                                      tuple(cfg.get("extrinsic", (0.0, 0.0, 0.0, 0.0))))  # type: ignore[arg-type]
 
-    server.clock = server.Clock()
+    server.env.clock = server.Clock(server.env)
     cap = _Capture(sim, render)
-    server.episode = cap  # type: ignore[assignment]
+    server.env.episode = cap  # type: ignore[assignment]
     steps = [Step(rec["step"], rec["tool"], rec["args"], rec) for rec in logged]
     frames: list[bytes] = []
     if len(episode.get("arms", ["a"])) > 1:
@@ -211,7 +211,7 @@ async def replay(path: Path, render: bool = True) -> Replay:
             _check(step, got)
             step.frames = list(range(len(frames), len(frames) + len(got["frames"])))
             frames += [_jpeg(f) for f in got["frames"]]
-    server.episode = None
+    server.env.episode = None
 
     scored = next((e for e in events if e["kind"] == "scored_steps"), None)
     task = next((t for t in TASKS if t.goal == events[0]["goal"]), None)
@@ -231,8 +231,8 @@ async def _replay_groups(steps: list[Step], cap: _Capture) -> dict[int, dict]:
     async def run_group(g: int, seq: list[Step]) -> None:
         for step in seq:
             await getattr(server, step.name)(**step.args)
-        if not server.clock.ended[g]:  # the log stops here for this group: it no longer holds the clock
-            server.clock.end_group(g)
+        if not server.env.clock.ended[g]:  # the log stops here for this group: it no longer holds the clock
+            server.env.clock.end_group(g)
 
     segment: list[Step] = []
 
