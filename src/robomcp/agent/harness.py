@@ -21,8 +21,12 @@ from mcp.client import Client
 from mcp.client.stdio import StdioServerParameters
 
 from robomcp.agent.llm import LLM, PROJECT_ROOT, Usage, mcp_to_openai_tools
-from robomcp.server.tools import ARM_TOOLS, MOTION_TOOLS, MULTI_ARM_TOOLS
+from robomcp.server.tools import ARM_TOOLS, MULTI_ARM_TOOLS
+from robomcp.agent.loop import Run, tool_loop
 from robomcp.agent.observation import parse_json, parse_json_strict
+from robomcp.agent.plugins import Plugin
+from robomcp.agent.plugins.recovery import Recovery
+from robomcp.agent.plugins.reobserve import Reobserve
 from robomcp.agent.prompts import EXECUTOR_PROMPT, MEMORY_HEADER, PLANNER_PROMPT, VERIFIER_PROMPT
 
 TRACE_DIR = PROJECT_ROOT / "out" / "traces"
@@ -73,18 +77,6 @@ PRESETS = {
     "central_critique": {**_CLASSIC, "harness": "central_critique"},
     "dialog": {**_CLASSIC, "harness": "dialog"},
     "dag": {**_CLASSIC, "harness": "dag"},
-}
-MAX_REOBSERVE = 2
-RECOVERY_HINTS = {
-    "grasp_missed": "夹爪合上时没夹到东西。先 get_scene 确认物体现在的位置再重试；同一个物体连续两次失败就 report_infeasible。",
-    "blocked": "机械臂被挡住了（碰到别的物体或箱壁）。不要原样重试：再试会把挡路的东西撞倒。先 get_scene 看目标旁边是什么；"
-               "能拿起来的障碍物先 pick + place_at 挪到空地，再回来抓；挪不开就先处理别的物品，仍然不行就 report_infeasible。",
-    "unreachable": "目标超出机械臂的可达范围，重试没有用：report_infeasible 并说明是哪个物体。",
-    "not_detected": "相机没看到这个物体：先 get_scene（会把机械臂移出视野）再确认；仍然没有就 report_infeasible。",
-    "unknown_object": "场景里没有这个物体，不要猜别的名字：report_infeasible 并说明。",
-    "dropped": "物体在路上从夹爪里滑掉了。先 get_scene 看它掉在哪，再重新 pick；同一个物体反复掉就 report_infeasible。",
-    "tray_full": "箱子满了：report_infeasible。",
-    "gate_blocked": "安全闸拦下了这个坐标：换一个在工作空间内的目标。",
 }
 
 
@@ -174,6 +166,29 @@ def _text(result) -> str:
     parts = [c.text for c in result.content if hasattr(c, "text")]
     return "\n".join(parts) if parts else str(result)
 
+
+
+class _Hooks(Plugin):
+    """An architecture's ad-hoc hooks passed to Harness._executor, as a plugin."""
+
+    def __init__(self, on_result, on_done, handlers, on_step) -> None:
+        self.on_result, self.on_done, self.handlers, self.on_step = on_result, on_done, handlers, on_step
+
+    def handled(self) -> set[str]:
+        return set(self.handlers)
+
+    async def handle(self, run: Run, name: str, args: dict) -> str:
+        return await self.handlers[name](args)
+
+    def before_model(self, run: Run, messages: list[dict]) -> None:
+        if self.on_step:
+            self.on_step(messages)
+
+    def after_tool(self, run: Run, name: str, args: dict, out: str) -> str:
+        return out + self.on_result(name, args, out) if self.on_result else out
+
+    async def before_done(self, run: Run) -> str | None:
+        return await self.on_done() if self.on_done else None
 
 
 @dataclass
@@ -308,62 +323,23 @@ class Harness:
                                "step": step})
         return result if raw else out
 
+    def loop_plugins(self) -> list[Plugin]:
+        """The plugins every executor loop of this harness gets from the config axes (fresh per loop)."""
+        return [*([Recovery()] if self.config["recovery"] == "guided" else []),
+                *([Reobserve()] if self.config["reobserve"] else [])]
+
     async def _executor(self, robot: Client, tools: list[dict], messages: list[dict], res: RunResult,
                         max_turns: int | None = None, on_result=None, on_done=None, handlers=None,
                         on_step=None) -> str:
-        """The tool-calling loop. Hooks for the architectures: on_result(name, args, out) -> text appended to the
-        tool result; on_done() -> a message that sends the executor back to work, or None to accept "done";
-        handlers: {tool name: async (args) -> str} for tools the harness answers itself (not robot calls);
-        on_step(messages) before every model request, which may rewrite the messages in place (compaction)."""
-        reobserved, acted = 0, False
-        handlers = handlers or {}
-        for _ in range(max_turns or self.max_turns):
-            if on_step:
-                on_step(messages)
-            msg = self.llm_exec.chat(messages, tools)
-            messages.append(msg.model_dump(exclude_none=True))
-            if not msg.tool_calls:
-                self._log(res, "say", text=msg.content)
-                if on_done and (follow_up := await on_done()):
-                    messages.append({"role": "user", "content": follow_up})
-                    continue
-                if self.config["reobserve"] and acted and reobserved < MAX_REOBSERVE:
-                    # Look again before accepting "done": the last tool result may already be stale.
-                    scene = await self._call(robot, res, "get_scene", {})
-                    reobserved, acted = reobserved + 1, False
-                    self._log(res, "reobserve", round=reobserved)
-                    messages.append({"role": "user", "content": f"完成前复查，最新场景：{scene}\n"
-                                     "如果任务确实已经完成，简短确认；否则继续操作。"})
-                    continue
-                return msg.content or ""
-            calls = [(c.id, c.function.name, json.loads(c.function.arguments or "{}")) for c in msg.tool_calls]
-            i = 0
-            while i < len(calls):
-                # Several arms: consecutive skill calls in one message start together, as one run_parallel.
-                j = i
-                while (self.arms and len(self.arms) > 1 and j < len(calls) and calls[j][1] in MOTION_TOOLS
-                       and calls[j][1] not in handlers):
-                    j += 1
-                batch = calls[i:j] if j - i >= 2 else calls[i : i + 1]
-                i += len(batch)
-                if len(batch) > 1:
-                    outs = await self._parallel(robot, res, [(n, a) for _, n, a in batch])
-                    res.tool_calls += len(batch)
-                    acted = True
-                elif batch[0][1] in handlers:
-                    outs = [await handlers[batch[0][1]](batch[0][2])]
-                else:
-                    _, name, args = batch[0]
-                    outs = [await self._call(robot, res, name, args, by="executor")]
-                    res.tool_calls += 1
-                    acted = acted or name not in ("get_scene", "report_infeasible")
-                for (call_id, name, args), out in zip(batch, outs):
-                    if name not in handlers:
-                        out = self._with_hint(out)
-                        if on_result:
-                            out += on_result(name, args, out)
-                    messages.append({"role": "tool", "tool_call_id": call_id, "content": out})
-        return "(max turns reached, stopped)"
+        """The tool loop (robomcp.agent.loop) with the config's plugins, plus an architecture's own hooks:
+        on_result(name, args, out) -> text appended to a tool result; on_done() -> a message that sends the executor
+        back to work, or None; handlers: {tool name: async (args) -> str} for tools the harness answers itself;
+        on_step(messages) before every model request (compaction). Order: recovery, these hooks, reobserve."""
+        plugins = self.loop_plugins()
+        hooks = _Hooks(on_result, on_done, handlers or {}, on_step)
+        at = 1 if plugins and isinstance(plugins[0], Recovery) else 0
+        plugins.insert(at, hooks)
+        return await tool_loop(Run(self, robot, res), messages, tools, plugins, max_turns)
 
     async def _parallel(self, robot: Client, res: RunResult, calls: list[tuple[str, dict]]) -> list[str]:
         """Skill calls the model issued together, started at the same sim step (run_parallel); one result text per
@@ -376,16 +352,6 @@ class Harness:
             return [out] * len(calls)
         return [json.dumps({"ok": r["ok"], "message": r["message"], "error": r["error"], "scene": parsed["scene"]},
                            indent=2, ensure_ascii=False) for r in parsed["results"]]
-
-    def _with_hint(self, out: str) -> str:
-        """Guided recovery: append what the failure code usually calls for."""
-        if self.config["recovery"] != "guided":
-            return out
-        try:
-            code = json.loads(out).get("error")
-        except (json.JSONDecodeError, AttributeError):
-            return out
-        return f"{out}\n提示：{RECOVERY_HINTS[code]}" if code in RECOVERY_HINTS else out
 
     async def run(self, goal: str, seed: int | None = None, record: str | None = None) -> RunResult:
         res = RunResult(goal=goal, mode=self.mode)

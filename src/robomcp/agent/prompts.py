@@ -31,6 +31,19 @@ VERIFIER_PROMPT = """你是校验者。对比执行前和执行后的场景，�
 
 MEMORY_HEADER = "以往任务里总结的经验（来自别的场景，仅供参考；和当前场景或任务冲突时，以当前场景和任务为准）："
 
+# Guided recovery: what each failure code usually calls for (appended to the failed tool result).
+RECOVERY_HINTS = {
+    "grasp_missed": "夹爪合上时没夹到东西。先 get_scene 确认物体现在的位置再重试；同一个物体连续两次失败就 report_infeasible。",
+    "blocked": "机械臂被挡住了（碰到别的物体或箱壁）。不要原样重试：再试会把挡路的东西撞倒。先 get_scene 看目标旁边是什么；"
+               "能拿起来的障碍物先 pick + place_at 挪到空地，再回来抓；挪不开就先处理别的物品，仍然不行就 report_infeasible。",
+    "unreachable": "目标超出机械臂的可达范围，重试没有用：report_infeasible 并说明是哪个物体。",
+    "not_detected": "相机没看到这个物体：先 get_scene（会把机械臂移出视野）再确认；仍然没有就 report_infeasible。",
+    "unknown_object": "场景里没有这个物体，不要猜别的名字：report_infeasible 并说明。",
+    "dropped": "物体在路上从夹爪里滑掉了。先 get_scene 看它掉在哪，再重新 pick；同一个物体反复掉就 report_infeasible。",
+    "tray_full": "箱子满了：report_infeasible。",
+    "gate_blocked": "安全闸拦下了这个坐标：换一个在工作空间内的目标。",
+}
+
 
 # -------------------------------------------------------------------------------------- single-arm architectures
 CLOSED_LOOP_NOTE = """
