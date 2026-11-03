@@ -27,6 +27,9 @@ Active work only; direction and order in `docs/roadmap.md` (details: `scenarios-
       scratch MjData built from perceived state (not truth), K candidate plans, best one executed
 - [ ] Lessons across tasks: learn on one task set (e.g. kitting), test on another (clutter); the clutter result
       (note 48) only shows transfer across seeds of the same tasks
+- [ ] Harness plugins, follow-ups: split the dsh plugin into todo / delegate / goal rounds / compaction (its prompt note
+      describes them together); make frozen lessons a before_loop plugin instead of `_with_memory` calls in every
+      skeleton; let the skeletons take `Run` instead of (harness, robot, tools, goal, scene, res)
 - [ ] Agent skill library (the Claude Code sense, harness side, above the tools): each skill a name + description
       the model always sees and a body (procedure, optionally a code macro over the tools) loaded on demand; frozen
       in the agent version like lessons. Seed it from successful `code`-harness programs (Voyager / ASI) and compare

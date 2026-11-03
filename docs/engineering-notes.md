@@ -1115,6 +1115,14 @@ sim worker 每个 episode 一个进程，环境通过 MCP 对外，外部 agent 
 - **最后的方案**: `d365507`：`MOVE_TOOLS` 由目录生成（`MOTION_TOOLS` + wait）；三个提示词里的工具清单也由目录生成，并带上参数名（`grip_handle(drawer)`、`pull(dx, dy)` 等）；`grip_handle` 的目标点取场景里的把手位置，所以够不够得到也会检查；rake 本来就是去够环外的东西，不做可达检查。新测试要求服务器的每个动作工具都在 `MOVE_TOOLS` 里。
 - **数据**: 修之前，`check_action("a", "weigh", ...)` 返回"没有技能 'weigh'"；修之后五个工具都通过，`b` 去抓 a 那边的把手会被判"够不到"。`tests/test_coordination.py`、`tests/test_cell_tasks_mcp.py` 76 个通过。协调 harness 的提示词变了，它们还没用真实模型评测过，所以没有旧分数需要作废。
 
+### 53. harness = 骨架 + 插件：11 种 harness 拆成 7 个骨架和一组插件
+- **我的问题**: "我觉得这些其实不是单独的harness啊，更像是harness 插件？可以组合的啊 本身不冲突感觉"；"current 11 harness, some are plugins, some are skelton changes"；"let's focus on the harness plugins refactor first"
+- **一开始的方案**: `harness` 轴有 11 个值。planning、verification 是 classic 分支里的 if（harness.py 原 :462、:477），reobserve、recovery 是执行者循环里的 if；closed_loop、orchestrator、dsh、central 各有一个 solver，各自往 `_executor` 传 on_result / on_done / handlers / on_step。24 个提示词散在 4 个文件；JSON 解析器有三份。
+- **遇到的问题**: 读代码发现 closed_loop、orchestrator、dsh、central 跑的都是同一个执行者循环，只是挂的东西不同，所以"11 种 harness"里有 4 种其实是插件组合。planning / verification 写死在 classic 里，配成 `hierarchical + verification=end` 会悄悄不生效。测试只覆盖了 30 个 agent 场景，closed_loop、orchestrator、reobserve、失败的校验、不可行的计划、dsh 的 delegate 都没有测试。另外发现一个 bug：classic 的规划者 / 校验者和经验蒸馏用的是遇到坏 JSON 就抛异常的解析器，一次格式错误的回复会让整集崩掉。
+- **考虑过的方案**: 照 Claude Code 用配置文件 + shell 命令定义 hook：我们是开发者，用 Python 类就够了。把子 agent 生成做成 hook：更适合做成插件提供的工具（dsh 的 delegate）。dsh 拆成 todo / delegate / goal rounds / compaction 四个插件：它的提示词把四件事写在一起，先整体做成一个插件。
+- **最后的方案**: 先建对照：pytest 插件记录每个测试发给模型的每条消息和所有 trace 事件（去掉时间和临时路径），并新写 8 个测试覆盖没测过的路径，在重构前的代码（临时 worktree，`0b06769`）上录下基准。然后一步一提交，每步都和基准逐条比对：`f43a418` 提示词集中到 `agent/prompts.py`；`068c478` 共用的解析和观测函数进 `agent/observation.py`，去掉跨模块的私有 import 和函数内 import；`0b06769` 修坏 JSON 崩溃；`ea7f3c3` / `b36c912` `agent/loop.py` 的 `tool_loop` 带 hook（before_model / after_tool / before_done），recovery、reobserve 成为插件；`e9175f9` / `f37aa76` planning（before_loop）、verify（after_loop，打回去时换新的轮数预算）成为插件，循环有按层的插件状态，delegate 的内层循环不会动外层的计数；`8ef86a3` / `7c30226` closed_loop、orchestrator、dsh、central 改成 classic + StateTracker / ThinkingTools / Dsh / TwoArm；`90356ce` 七个骨架各一个文件（`agent/skeletons/`），`architectures.py` 删掉；`d38d9b1` 骨架跑不了的插件在配置时报错（SUPPORTS）。
+- **数据**: 每一步之后：30 个原有 agent 测试和 8 个新测试，发给模型的消息和 trace 事件逐条相同（新测试的基准录自重构前的代码）。唯一有意的行为变化是 central 现在也带冻结的经验，测试里没有用到。平台里存的所有 agent 版本都还能通过校验。
+
 ## 面试可能问到的
 
 - **为什么不让 LLM 直接控制关节？** 见第 1 条。分层（System 2 规划 + System 1 执行）也是业界主流（Gemini Robotics-ER + VLA、π0.5、GR00T N1）。

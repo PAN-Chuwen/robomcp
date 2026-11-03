@@ -23,6 +23,8 @@ robomcp/
 │                                   #   grasp slip (friction / mass / speed), kitting failure rates, a box behind / a cup over an item
 ├── tests/
 │   ├── test_architectures.py       # code, dsh, hierarchical and world_model driven by a scripted model
+│   ├── test_harness_plugins.py     # reobserve, recovery, verify, plan, state tracker, thinking tools, delegate; which
+│   │                               #   plugins a skeleton runs (config errors)
 │   ├── test_cell_tasks.py          # relay / relay_slip / tower / two_orders / contested: scripted solutions per seed,
 │                                   #   one arm alone fails, layouts by reach region
 │   ├── test_cell_tasks_mcp.py      # the 8 cell tasks solved over MCP by scripted clients (5 seeds each), layouts
@@ -99,16 +101,20 @@ robomcp/
     │                               #   takes `arm`? Read by the clock and the harness; light (no simulator)
     ├── agent/                      # ABOVE MCP: model + harness = the agent; talks to the robot only through MCP tools
     │   ├── llm.py                  # OpenAI-compatible client (DeepSeek / Gemini), token + cache accounting
-    │   ├── harness.py              # Harness: executor loop, planner and verifier sub-agents, traces; config axes
-    │   │                           #   (harness, planning, verification, reobserve, recovery), presets; memory option
-    │   ├── architectures.py        # closed_loop (world state + code checks), hierarchical (subtasks with
-    │   │                           #   postconditions, reflector), orchestrator (thinking tools: planner, verifier, VLM),
-    │   │                           #   code (the model writes a program over the skills), dsh (DeepSeek Harness loop:
-    │   │                           #   goal rounds, todo, fresh-context delegate, compaction), world_model (parsed
-    │   │                           #   order, belief over unseen items, checked macros; code or LLM policy)
-    │   ├── coordination.py         # two arms: central (one LLM, parallel calls → run_parallel), central_critique
-    │   │                           #   (planner + a critic per arm over state-action history), dialog (an LLM per arm,
-    │   │                           #   message board), dag (dependency graph dispatched in waves); code reach / lens checks
+    │   ├── harness.py              # Harness = model + harness (the agent): run an episode, _call (step numbers), traces;
+    │   │                           #   config axes, presets, SUPPORTS (which plugins a skeleton runs), memory option
+    │   ├── loop.py                 # Run (one episode as plugins see it) + tool_loop: the executor loop, the only agent,
+    │   │                           #   with hook points before_model / after_tool / before_done
+    │   ├── plugins/                # code attached to the loop's hooks (+ before_loop / after_loop), switchable:
+    │   │                           #   recovery, planning, reobserve, verify (the axes); state_tracker (closed_loop),
+    │   │                           #   thinking_tools (orchestrator), dsh (todo, delegate, goal rounds, compaction),
+    │   │                           #   two_arm (central)
+    │   ├── skeletons/              # the loop's shape, one file each (SKELETONS): classic, hierarchical, code,
+    │   │                           #   world_model, central_critique, dialog, dag
+    │   ├── prompts.py              # every prompt (and the recovery hints) in one place
+    │   ├── observation.py          # parse_json, scene_of, brief, trays_in, unmet: reading replies and tool results
+    │   ├── coordination.py         # what the two-arm skeletons share: reach / lens geometry, check_action,
+    │   │                           #   lens_conflict, execute (a wave as one run_parallel), History
     │   └── memory.py               # lessons across episodes: distil (from failures, with truth in hindsight),
     │                               #   screen (no coordinates / seeds / object names), consolidate (≤ 12), learn loop
     ├── eval/                       # tasks, scoring from truth, replay, 3D export
@@ -251,6 +257,10 @@ API key: `DEEPSEEK_API_KEY` or `GEMINI_API_KEY` in `.env` (gitignored); on macOS
   calls the model issues in one message go out as one `run_parallel`, and the harness calls `end_agent` when the
   model is done. `HarnessResult.sim_seconds` (eval rows, platform metric `sim_seconds`): the clock when the last call
   returned — makespan; thinking costs no sim time.
+- Harness = one skeleton (`agent/skeletons/`) + plugins (`agent/plugins/`). bare / verify / plan / closed_loop /
+  orchestrator / dsh / central are the classic skeleton with different plugins; a new switchable behaviour is a
+  Plugin on the loop's hooks, not an `if` in a skeleton. Only `tool_loop` is an agent; planner, verifier, reflector,
+  critic are single model calls. A plugin a skeleton cannot run (SUPPORTS) is a config error.
 - Agent config (platform agent versions, `Harness(config=…)`): `mode` picks a preset (`bare` | `verify` | `plan` |
   `closed_loop` | `hierarchical` | `orchestrator` | `code` | `dsh` | `world_model` | `world_model_llm` | two arms:
   `central` | `central_critique` | `dialog` | `dag`; all but the first three set `harness`), and any axis overrides it: `policy` (`code` | `llm`, world_model only), `planning` (`none` | `upfront`), `verification` (`none` | `end`), `reobserve` (bool: read the
