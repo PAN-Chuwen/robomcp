@@ -56,7 +56,7 @@ TRAY_SLOTS = [(0.45, 0.45), (-0.45, -0.45), (0.45, -0.45), (-0.45, 0.45)]
 SCENES = {"tabletop": "scene.xml", "kitting": "kitting.xml", "clutter": "clutter.xml", "cell": "cell.xml"}
 # Skills the lockstep scheduler can start (TabletopSim.start): each has a `<name>_steps` generator.
 SKILLS = {"pick", "place", "place_in_tray", "move_to", "set_gripper", "go_home", "look_pose",
-          "grip_handle", "pull", "release", "place_on", "weigh"}
+          "grip_handle", "pull", "release", "place_on", "weigh", "rake"}
 # What an arm gripping a drawer handle may still do; anything else would drag the drawer (SkillError holding_handle).
 HANDLE_SKILLS = {"pull", "release", "set_gripper", "grip_handle"}
 POSE_EVERY = 8  # physics steps between pose frames: 25 Hz at the 5 ms timestep
@@ -89,6 +89,21 @@ HANDLE_AIM_M = 0.0075
 JAW_CENTRE_M = 0.0125
 PULL_STEP_M, PULL_STEP_S = 0.019, 0.5
 RELEASE_LIFT_Z = (0.10, 0.09, 0.08)
+# Rake (probe hard2/b_rake.py): an L-shaped rake that rests on its head and a post (its rack); the arm grips the
+# handle with the jaws closing across it (jaw yaw = radial + 90 deg), swings out at RAKE_HOVER_Z, lowers the head
+# just past the item, and pulls it in along the radial line in 1 cm / 0.25 s steps until the item is RAKE_TARGET_R
+# from the base (the tip then ends at r ~0.17: closer, the wrist camera mount hits the shoulder). The head's offset in
+# the gripper is re-measured every step: with a fixed offset the rake turning in the jaws made it fail at lower jaw
+# friction; re-measured, 15 / 15 at every friction tried.
+RAKE_TARGET_R = 0.29
+RAKE_IN_R = 0.19  # radius the rake is carried at while swinging between the rack and the item's bearing
+RAKE_HOVER_Z = 0.10
+RAKE_GAP_M = 0.012  # head centre this far beyond the item's far face (plus half the head) before it comes down
+RAKE_CLEAR_M = 0.008  # head bottom over the item's top while reaching out
+RAKE_SKIM_M = 0.002  # head bottom over the table while pulling
+RAKE_STEP_M, RAKE_STEP_S = 0.01, 0.25
+# The head pose comes from a wrist camera on a real arm. Modelled as the true pose plus seeded noise of at most this.
+RAKE_HEAD_NOISE_M = 0.002
 
 
 @dataclass
@@ -130,6 +145,7 @@ class SkillError(RuntimeError):
     arm_busy (a skill was started on an arm that is still running one), unknown_arm.
     Drawers: holding_handle (any move but pull / release while the arm grips a handle: release first).
     place_on: invalid_target (onto the object in the gripper). weigh: too_close_to_weigh (nearer than WEIGH_MIN_R).
+    rake: in_reach (the item is near enough to pick).
     """
 
     def __init__(self, message: str, code: str):
@@ -1063,6 +1079,111 @@ class TabletopSim:
     def release(self, arm: str | None = None) -> bool:
         a = self._arm(arm)
         return self._run_skill(a, "release", self.release_steps(a))
+
+    # ------------------------------------------------------------------- rake
+
+    def _polar(self, arm: Arm, r: float, th: float, z: float) -> np.ndarray:
+        """World point at radius r and bearing th (rad, in the arm's frame) from the arm's base, height z."""
+        a = arm.yaw + th
+        return np.array([arm.base[0] + r * np.cos(a), arm.base[1] + r * np.sin(a), z])
+
+    def _gripper_rot(self, arm: Arm, q: np.ndarray | None = None) -> np.ndarray:
+        """World rotation of the gripper body, now (q None) or at joint angles q (forward kinematics)."""
+        if q is None:
+            return self.data.xmat[self.model.body(arm.prefix + "gripper").id].reshape(3, 3).copy()
+        d = getattr(self, "_fk_data", None) or mujoco.MjData(self._ik_model)
+        self._fk_data = d
+        d.qpos[:5] = q
+        mujoco.mj_kinematics(self._ik_model, d)
+        c, s = np.cos(arm.yaw), np.sin(arm.yaw)
+        return np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]]) @ d.body("gripper").xmat.reshape(3, 3)
+
+    def _rake_head_offset(self, arm: Arm) -> np.ndarray:
+        """The rake head's centre relative to the tip, in the gripper's frame, as a wrist camera would measure it.
+        NOT perception of the scene: modelled as the true pose plus seeded noise (at most RAKE_HEAD_NOISE_M)."""
+        noise = self._sensor_rng.normal(0.0, RAKE_HEAD_NOISE_M / 3, 3)
+        noise *= min(1.0, RAKE_HEAD_NOISE_M / max(float(np.linalg.norm(noise)), 1e-9))
+        head = self.data.geom_xpos[self.model.geom("rake_head").id] + noise
+        return self._gripper_rot(arm).T @ (head - self.tip_position(arm))
+
+    def _tool_q(self, arm: Arm, point: np.ndarray, yaw: float, offset: np.ndarray) -> np.ndarray:
+        """Joint angles that put a point held at `offset` (gripper frame, from the tip) at world `point`."""
+        rot = self._gripper_rot(arm)
+        for _ in range(4):
+            q = self.solve_ik(point - rot @ offset, yaw=yaw, arm=arm)
+            rot = self._gripper_rot(arm, q)
+        return q
+
+    def rake_steps(self, arm: Arm, name: str) -> Steps:
+        """Take the rake from its rack, reach past `name`, pull it in along the line to the arm's base until it is
+        RAKE_TARGET_R away (where the arm can pick it), and put the rake back."""
+        if "rake" not in self.objects:
+            raise SkillError("there is no rake in this scene", "unknown_object")
+        if self.gripper_holding(arm):
+            raise SkillError("gripper is already holding an object; place it first", "already_holding")
+        target = self.perceived_state(name)
+        local = arm.to_local(np.array(target.position))
+        rc, th = float(np.hypot(*local[:2])), float(np.arctan2(local[1], local[0]))
+        if rc < RAKE_TARGET_R + 0.02:
+            raise SkillError(f"{name} is {rc:.2f} m from the arm: within reach, pick it", "in_reach")
+        m = self.model
+        handle, head = m.geom("rake_handle").id, m.geom("rake_head").id
+        # The rack is a fixture: where the rake rests is known from the cell, like a tote's position.
+        jnt = m.body("rake").jntadr[0]
+        home = m.qpos0[m.jnt_qposadr[jnt] : m.jnt_qposadr[jnt] + 7]
+        rack = arm.to_local(home[:3])
+        phi = float(np.arctan2(rack[1], rack[0]))
+        rack_r = float(np.hypot(*rack[:2]))
+        yaw_rack, yaw_item = arm.yaw + phi + np.pi / 2, arm.yaw + th + np.pi / 2
+        grip_z = float(home[2]) + 0.002
+        head_half = m.geom_size[head]  # thickness along the handle, half-width, half-height
+        item_half = self._extent(name)[0]
+        arm.touch_ok = "rake"
+        # 1. take the rake off its rack, jaws across the handle
+        yield from self.set_gripper_steps(arm, True, opening=self._opening(2 * float(m.geom_size[handle][1])))
+        yield from self.move_to_steps(arm, *home[:2], grip_z + APPROACH_HEIGHT, yaw=yaw_rack)
+        yield from self.move_to_steps(arm, *home[:2], grip_z, duration=0.8, yaw=yaw_rack)
+        yield from self.set_gripper_steps(arm, False)
+        yield from self.move_to_steps(arm, *home[:2], RAKE_HOVER_Z, duration=0.8, yaw=yaw_rack)
+        if not self.gripper_holding(arm):
+            arm.touch_ok = None
+            raise SkillError("grasp missed: the jaws closed on nothing; the rake is not on its rack", "grasp_missed")
+        # 2. pull in, swing round to the item's bearing
+        yield from self.move_to_steps(arm, *self._polar(arm, RAKE_IN_R, phi, RAKE_HOVER_Z), duration=0.8, yaw=yaw_rack)
+        yield from self.move_to_steps(arm, *self._polar(arm, RAKE_IN_R, th, RAKE_HOVER_Z), duration=1.2, yaw=yaw_item)
+        # 3. reach out over the item, head just beyond its far face; re-measure the head and correct
+        r_out = rc + item_half + RAKE_GAP_M + float(head_half[0])
+        over = target.position[2] + self.half_height(name) + RAKE_CLEAR_M + float(head_half[2])
+        for duration in (1.0, 0.5):
+            q = self._tool_q(arm, self._polar(arm, r_out, th, over), yaw_item, self._rake_head_offset(arm))
+            yield from self._move_joints_steps(arm, q, duration, retract=False)
+        # 4. lower the head to just above the table
+        skim = float(head_half[2]) + RAKE_SKIM_M
+        q = self._tool_q(arm, self._polar(arm, r_out, th, skim), yaw_item, self._rake_head_offset(arm))
+        yield from self._move_joints_steps(arm, q, 0.8, retract=False)
+        # 5. pull it in along the radial line
+        r_end = RAKE_TARGET_R + item_half + float(head_half[0])
+        n = max(int(np.ceil((r_out - r_end) / RAKE_STEP_M)), 1)
+        for i in range(1, n + 1):
+            r = r_out + (r_end - r_out) * i / n
+            q = self._tool_q(arm, self._polar(arm, r, th, skim), yaw_item, self._rake_head_offset(arm))
+            yield from self._move_joints_steps(arm, q, RAKE_STEP_S, retract=False)
+        # 6. lift, carry the rake back and set it on its rack
+        tip = self.tip_position(arm)
+        r_tip = max(float(np.hypot(*arm.to_local(tip)[:2])), RAKE_IN_R)
+        yield from self.move_to_steps(arm, *self._polar(arm, r_tip, th, tip[2] + 0.025), duration=0.6, yaw=yaw_item)
+        yield from self.move_to_steps(arm, *self._polar(arm, RAKE_IN_R, th, RAKE_HOVER_Z), duration=0.8, yaw=yaw_item)
+        yield from self.move_to_steps(arm, *self._polar(arm, RAKE_IN_R, phi, RAKE_HOVER_Z), duration=1.2, yaw=yaw_rack)
+        yield from self.move_to_steps(arm, *self._polar(arm, rack_r, phi, RAKE_HOVER_Z), duration=0.8, yaw=yaw_rack)
+        yield from self.move_to_steps(arm, *home[:2], grip_z + 0.002, duration=0.8, yaw=yaw_rack)
+        yield from self.set_gripper_steps(arm, True, opening=GRIPPER_RELEASE)
+        yield from self.move_to_steps(arm, *home[:2], RAKE_HOVER_Z, duration=0.6, yaw=yaw_rack)
+        arm.touch_ok = None
+        return True
+
+    def rake(self, name: str, arm: str | None = None) -> bool:
+        a = self._arm(arm)
+        return self._run_skill(a, "rake", self.rake_steps(a, name))
 
     # ------------------------------------------------------------ pose track
 
