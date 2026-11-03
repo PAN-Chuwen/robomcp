@@ -805,6 +805,35 @@ sim worker 每个 episode 一个进程，环境通过 MCP 对外，外部 agent 
   - 抬杆：单臂抓杆中间能抬到 1.1 kg，所以只有 1.2–2.2 kg（远超真实 SO-101）时才需要双臂；B 晚 0.1–0.5 s 启动照样成功。不做。
   - 调研：HMAS-2（中央计划 + 每臂自检）在所有任务上成功率最高；结构化计划（DAG-Plan 74% vs 线性 26%，LLM+MAP 96–100%）收益最大；去掉 agent 之间的消息没有显著影响（CoELA）。
 
+### 41. 双臂仿真底座：臂变成对象，技能变成步进生成器，锁步调度
+
+- **我的问题**："okay go build the challenging tasks first"
+- **一开始的方案**：按第 40 条的计划先做第 1 步（多臂仿真），场景、MCP 工具、网页、harness 留给后面。探针代码（scratchpad 里的 `dual_lib.py`）的做法是：技能 yield 一条"动作命令"（`("move", q, dur, settle)`、`("grip", …)`），由一个 runner 解释命令、插值、两臂共用一次 `mj_step`。它能跑两臂，但插值和卡住检测在 runner 里又写了一遍，和 `sim.py` 的 `_move_joints` 是两份代码。
+- **遇到的问题**：
+  - 两份运动代码会慢慢不一致；而且硬约束是单臂场景的旧 episode log 必须照样精确回放，所以单臂的物理步进顺序（设控制量 → `mj_step` → `_on_step(i)`）一步都不能变。
+  - 改完后 `test_place_reports_dropped_when_the_object_slips_out_on_the_way` 失败（DID NOT RAISE）：这个测试 monkeypatch 了同步的 `sim.move_to`，而 `place` 现在走的是生成器 `move_to_steps`，补丁不再生效。
+- **考虑过的方案**：
+  - 命令式 runner（探针的做法）vs 技能本身就是生成器：选后者。原来的 `_move_joints` 等函数几乎原样变成 `*_steps`，只是把 `mj_step(); _on_step(i)` 换成 `yield i`，同一份代码既能单独跑、也能被调度器和另一只臂一起推进。
+  - 调度器的一个细节：一个 tick 里先推进所有 job（每个设好自己的控制量），再统一 `mj_step` 一次。如果某个 job 在这个 tick 结束、调用方要求"它结束就停"，其他 job 已经设好了控制量，这一步物理仍然要走，否则它们下次会少一步。所以只要还有 job 在跑就步进。
+  - 多臂场景的 observe/truth：保留 `gripper` 等于 A 臂（旧代码不改也能读）vs 去掉 `gripper` 只给 `grippers: {a, b}`：选后者，免得按单臂写的代码悄悄把 A 当成"那个夹爪"。代价是 `replay.compare` 读 `gripper`，多臂回放要等 MCP 那一步一起改。
+  - IK：两臂共用一个 so101.xml 的 IK 模型，目标点先变换到该臂底座坐标系；底座在原点、yaw 为 0 时直接原样传入，保证单臂结果逐位一致。
+- **最后的方案**：
+  - `Arm`（`src/robomcp/sim.py:92`：prefix、底座位置 + yaw 从模型读出、qpos/ctrl 地址、gripperframe、所属 body）；`_find_arms`（`sim.py:208`）按 `*shoulder_pan` 关节找臂，单臂场景 key 为 `a`、prefix 为空。
+  - 技能生成器 `_move_joints_steps` / `pick_steps` / `place_steps` 等（`sim.py:618`、`:690`、`:710`），同步方法保留原签名，加可选 `arm=`，由 `_drive`（`sim.py:438`）跑完；有别的 job 在跑时同步调用会加入同一时钟（`_run_skill`，`sim.py:449`）。
+  - 锁步调度 `start(arm, skill)` → `Job`、`advance(until=job | "any" | "all", max_steps)`（`sim.py:478`、`:498`）；同一臂第二个 job 报 `arm_busy`。
+  - 接触监测按臂区分 `touch_ok`，多臂场景另记 `arm_contacts`（哪两个 body、步数、峰值力）；多臂场景 reset 时所有臂停在 `LOOK_Q`。
+  - `src/robomcp/model/cell.xml`：两次 `<attach>` so101.xml（`a_` 在原点朝 +x，`b_` 在 (0.55, 0) 朝 −x），场景里重写 `<option>`，顶部相机 (0.275, 0, 0.9) fovy 60，三个方块在 A 区，14 cm 料箱（仍叫 `tray`）在 (0.44, 0.18)。
+  - 那个 monkeypatch 测试改成 patch `move_to_steps`；`scripts/probe_slip.py`、`probe_gripper.py` 跟着改钩子。
+  - 提交：0d0129c（臂对象 + 生成器 + 调度器）、6ba17d6（cell 场景）、dacc92a（测试）、b666f2e（lint / 类型）、b928a74（CLAUDE.md）。
+- **数据**：
+  - 逐位一致：改动前用脚本（不调 LLM）跑了 tabletop（immediate / delayed slip）、kitting（colour-depth）、clutter（seg-depth）各 17 次调用（含 blocked、grasp_missed、unreachable、not_holding）和两段 server 工具调用，记录每次调用后 qpos/qvel/ctrl/time 的哈希、events、pose 帧哈希、录制帧数、observe、truth；改动后重跑，JSON 文件 `cmp` 完全相同。
+  - 旧 trace 回放：kitting 11/11、clutter 12/12、clutter 12/12，退出码 0（指纹提示 code 已变，属预期）。
+  - 测试：`tests/` 56 → 65 通过（新增 9 个，0.8 s）；全部 150 → 159 通过。
+  - cell 里两只臂的关节阻尼 / 摩擦 / 电枢、执行器增益、几何摩擦 / solref / 尺寸、质量与 so101.xml 逐项比较，0 处不同；option 六项一致。
+  - IK：(0.16, 0.18, 0.04) A 残差 0.86 mm，B 不可达（11.7 mm）；(0.44, 0.18, 0.04) B 0.79 mm，A 不可达（25.0 mm）；(0.275, 0.05, 0.04) 两臂都约 1 mm。
+  - 交接：A 取红块 → 放到 (0.275, 0.05) → A 回 LOOK_Q → B 取 → 放进料箱，成功，无臂间接触；4120 步（20.6 s 仿真）墙钟 0.21 s。
+  - 同时启动的两个 move_to：两臂在同样的 196 个 tick 里都在动，两次运行轨迹逐位相同。两臂都去 (0.275, 0, 0.03)：都 blocked，记录到 `a_gripper|b_gripper` 峰值 126 N。
+
 ## 面试可能问到的
 
 - **为什么不让 LLM 直接控制关节？** 见第 1 条。分层（System 2 规划 + System 1 执行）也是业界主流（Gemini Robotics-ER + VLA、π0.5、GR00T N1）。
