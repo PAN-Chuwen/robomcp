@@ -1064,6 +1064,33 @@ sim worker 每个 episode 一个进程，环境通过 MCP 对外，外部 agent 
   - 学习成本：12 集 1.48M prompt tokens（缓存命中 1.05M），蒸馏 19 次调用 9.7k prompt tokens。
   - 限制：经验来自同样 4 个任务的其他 seed，第二条几乎就是 hidden_plain 的解法写成了文字，所以这是跨 seed 的迁移，不是跨任务。world_model 在同一组 seed 上 38/40，只要 0.45k tokens。
 
+### 49. tool / 动作原语 / skill 分层：sim.py 拆成六层，技能搬进 primitives，工具目录一处登记
+- **我的问题**: "我感觉skill 和 tool 是不是应该抽离出来啊？现在放在sim.py 里感觉不对吧？而且skill / tool 不是应该是harness那部分，放在mcp下层这块对吗？"；"claude code 里面 skill 和 tool 的概念能迁移到robomcp里吗？"；"okay review and refactor then?"
+- **一开始的方案**: 13 个"技能"（pick、place、weigh、rake……）是 `TabletopSim` 的方法（`pick_steps` 等），和场景、IK、调度器、故障注入一起写在 1378 行的 `sim.py` 里；一个工具的事实分散在六处：`sim.SKILLS`、`sim.HANDLE_SKILLS`、`server.SKILLS` / `OPTIONAL` / `_value`、`safety.GATED_TOOLS`、harness 的 `CELL_TOOLS` / `MULTI_ARM_TOOLS` / `SKILL_TOOLS` / `ARM_TOOLS`。手册里写的是"技能是确定性的控制代码……工具是技能的薄包装"。
+- **遇到的问题**:
+  - 词不对：按 Claude Code 的用法，tool 是模型能调的原子函数，skill 是写给模型的流程（SKILL.md，按需加载），在 tool 之上、harness 一侧。robomcp 里叫"技能"的东西（IK、接近、闭合、判断抓没抓住）其实是工具背后的实现，机器人学里叫 skill（SayCan、Code as Policies），在 Claude Code 的词汇里是反的。
+  - 结构不对：加一个 `rake` 要改 6 个 Python 文件；技能和"场景故意制造的麻烦"（滑落、同事拿走、物体滑出够不着）写在同一个 place 函数里。
+  - 但"放在 MCP 下层"是对的，不该搬进 harness：动作原语每个物理步（5 ms）都要看接触、判断卡住，LLM 一来一回做不到；所有 harness 必须用同一套原语，否则分数差可能来自更好的抓取而不是更好的决策；真值记录、回放、安全闸都包在服务器侧的调用外面。
+- **考虑过的方案**:
+  - 原语搬进 harness：否决，理由同上。
+  - MCP 工具从目录动态生成（不再手写 `@server.tool()` 函数）：否决，手写函数的签名就是模型看到的 schema，可读；改为加一个测试保证目录和实际提供的工具一致。
+  - sim 内部用组合（`sim.clock`、`sim.ik` 子对象）：改动面太大，所有测试和调用点都要改；选了单链继承的分层（每层只调用下层），pyright 能检查，不需要跨 mixin 的猜测。
+  - harness 从 MCP schema 推断"哪些工具带 arm"：可行但隐式；选了直接读目录 `robomcp.tools`（纯 Python，不拉起仿真）。
+- **最后的方案**:
+  - 词：tool = 模型调用的接口（MCP）；动作原语（motion primitive）= 工具背后的确定性控制器；skill 留给 Claude Code 的意思（harness 一侧的流程，还没实现，是下一步）。`Job.skill`、`SkillError` 和日志里的消息保留旧词，旧日志才能回放。
+  - `src/robomcp/tools.py`：工具目录，一个 `Tool` 记名字、背后的原语、参数、可选参数、是否过安全闸、是否只在双臂场景出现、是否带 `arm`、额外返回字段；server、safety、harness 都从这里读。
+  - `src/robomcp/primitives/`：13 个原语变成函数 `fn(sim, arm, *args) -> Steps`（motion / pick_place / weigh / drawer / rake），`PRIMITIVES` 注册表；只用仿真的公开方法。
+  - `src/robomcp/sim/`：types → World（状态、观测 vs 真值、物理步）→ Control（IK、关节运动、卡住检测、夹爪）→ Scheduler（多臂锁步时钟）→ Disturbances（滑落、同事、滑出）→ TabletopSim（每个原语一个同步调用）。
+  - 原语放下物体后调用 `sim.after_place_steps(held, arm)`，故障注入归世界，不归动作。
+  - `server.ENV_SOURCES` 改成按目录匹配（`sim/*.py`、`primitives/*.py`、`tools.py`、`layouts.py`……），否则环境指纹会漏掉原语代码的改动；原来就漏了 `layouts.py`。
+  - `tests/test_tools_catalogue.py`：目录和服务器实际提供的工具一致（名字、参数、`arm`、安全闸）。
+- **数据**:
+  - 物理轨迹逐位一致：pytest 插件在每个 `mj_step` 后对 qpos + qvel 做 SHA-256，按测试累计。main 上 288 个测试（其中 203 个推进物理，共 1,495,898 步）和重构后逐个比较，287 个哈希相同；剩下 1 个是测试本身调用了被移走的私有方法 `sim._grasp_point`（不推进物理），改成调 `primitives.pick_place._grasp_point` 后通过。
+  - 122 条旧 trace 分别在 main 和重构后回放（`robomcp-agent replay --no-render`），退出码全部为 0、两边逐条一致。
+  - 测试：`tests/` 292 个（新增 `test_tools_catalogue.py` 4 个）全部通过；平台 100 个全部通过；pyright 在改动的文件上没有新增错误（原有 10 个不变）。
+  - 规模：`sim.py` 1378 行 → `sim/` 六个文件（最大 `world.py` 534 行）+ `primitives/` 五个文件（共 ~500 行）+ `tools.py` 62 行。加一个动作工具：以前改 6 个 Python 文件，现在是一个原语函数 + `PRIMITIVES` 一行 + `CATALOGUE` 一行 + `@server.tool()` 函数，测试检查四处一致。
+  - 提交：`87f0772`（工具目录）、`220c7cf` / `501c7d0`（原语）、`03cae11`（拆分并接线；12 个文件，是一次移动，拆开会出现不能 import 的中间状态）、`dc92161`（一致性测试）、`dcf02e6`（probe 脚本）、`da110c6`（CLAUDE.md、README）。
+
 ## 面试可能问到的
 
 - **为什么不让 LLM 直接控制关节？** 见第 1 条。分层（System 2 规划 + System 1 执行）也是业界主流（Gemini Robotics-ER + VLA、π0.5、GR00T N1）。

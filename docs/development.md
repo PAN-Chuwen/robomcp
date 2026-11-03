@@ -27,8 +27,10 @@ Active work only; direction and order in `docs/roadmap.md` (details: `scenarios-
       scratch MjData built from perceived state (not truth), K candidate plans, best one executed
 - [ ] Lessons across tasks: learn on one task set (e.g. kitting), test on another (clutter); the clutter result
       (note 48) only shows transfer across seeds of the same tasks
-- [ ] Code skill library (Voyager / ASI): store successful `code`-harness programs as parameterised functions,
-      retrieve them by goal, compare with text lessons
+- [ ] Agent skill library (the Claude Code sense, harness side, above the tools): each skill a name + description
+      the model always sees and a body (procedure, optionally a code macro over the tools) loaded on demand; frozen
+      in the agent version like lessons. Seed it from successful `code`-harness programs (Voyager / ASI) and compare
+      with text lessons on reliability and tokens
 - [ ] `Task` has no perception setting: eval defaults to oracle, so drawer_hidden / deep_bin / restock see hidden
       items; give tasks a required camera mode before LLM evals on the cell
 - [ ] Coordination: `lens_conflict` and dag check target points only; two arms sweeping across their fronts at once
