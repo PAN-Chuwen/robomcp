@@ -31,7 +31,7 @@ TRACE_VERSION = 3
 # (robomcp.server): the harness ends its agent's group and batches parallel tool calls itself.
 HIDDEN_TOOLS = {"look", "start_recording", "save_recording", "reset_scene", "end_agent", "run_parallel"}
 MULTI_ARM_TOOLS = {"park", "wait"}  # shown only in scenes with several arms; with one arm `arm` is hidden too
-SKILL_TOOLS = {"pick", "place_in_tray", "place_at", "move_to", "set_gripper", "go_home", "park"}  # run_parallel-able
+SKILL_TOOLS = {"pick", "place_in_tray", "place_at", "place_on", "move_to", "set_gripper", "go_home", "park"}  # run_parallel-able
 ARM_TOOLS = SKILL_TOOLS | {"get_scene", "report_infeasible", "wait", "end_agent"}  # take `arm`
 
 EXECUTOR_PROMPT = """你控制一台桌面机械臂（MuJoCo 仿真）。坐标单位是米：+x 向前，+y 向左，z 向上，桌面 z=0。
@@ -58,12 +58,14 @@ VERIFIER_PROMPT = """你是校验者。对比执行前和执行后的场景，�
 # reobserve: before the executor's "done" is accepted, the harness reads the scene again and hands it back (a
 # closed loop without a verifier call). recovery: "guided" appends what a failure code usually calls for.
 # `harness` picks the architecture: "classic" is the single executor shaped by the axes above;
-# closed_loop / hierarchical / orchestrator / code / dsh / world_model are the designs in robomcp.agent.architectures.
+# closed_loop / hierarchical / orchestrator / code / dsh / world_model are the designs in robomcp.agent.architectures;
+# central / central_critique / dialog / dag coordinate two arms (robomcp.agent.coordination).
 # policy (world_model only): "code" picks each step by fixed rules over the world model, "llm" asks the model.
 # executor_model (free, not an axis): a second model for the executor loop; the planner, verifier and reflector
 # stay on the main model (Plan-and-Act: a strong planner over a cheap executor).
 AXES: dict[str, tuple] = {"harness": ("classic", "closed_loop", "hierarchical", "orchestrator", "code", "dsh",
-                                      "world_model"), "policy": ("code", "llm"),
+                                      "world_model", "central", "central_critique", "dialog", "dag"),
+                          "policy": ("code", "llm"),
                           "planning": ("none", "upfront"), "verification": ("none", "end"),
                           "reobserve": (False, True), "recovery": ("free", "guided")}
 _CLASSIC = {"harness": "classic", "planning": "none", "verification": "none", "reobserve": False,
@@ -79,6 +81,12 @@ PRESETS = {
     "dsh": {**_CLASSIC, "harness": "dsh"},  # DeepSeek Harness's loop shape; it gives no recovery hints either
     "world_model": {**_CLASSIC, "harness": "world_model", "policy": "code"},
     "world_model_llm": {**_CLASSIC, "harness": "world_model", "policy": "llm"},
+    # Two arms (robomcp.agent.coordination): one central LLM, central + a critic per arm, one LLM per arm talking on a
+    # board, or a dependency graph dispatched by code.
+    "central": {**_CLASSIC, "harness": "central"},
+    "central_critique": {**_CLASSIC, "harness": "central_critique"},
+    "dialog": {**_CLASSIC, "harness": "dialog"},
+    "dag": {**_CLASSIC, "harness": "dag"},
 }
 MAX_REOBSERVE = 2
 RECOVERY_HINTS = {
@@ -405,9 +413,10 @@ class Harness:
 
     async def _solve(self, robot: Client, tools: list[dict], goal: str, scene: str, res: RunResult) -> None:
         if self.config["harness"] != "classic":
-            from robomcp.agent import architectures
+            from robomcp.agent import architectures, coordination
 
-            await architectures.SOLVERS[self.config["harness"]](self, robot, tools, goal, scene, res)
+            solvers = {**architectures.SOLVERS, **coordination.SOLVERS}
+            await solvers[self.config["harness"]](self, robot, tools, goal, scene, res)
             return
         user = f"任务：{goal}"
         if self.config["planning"] == "upfront":
