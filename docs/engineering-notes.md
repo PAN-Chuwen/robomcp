@@ -924,6 +924,46 @@ sim worker 每个 episode 一个进程，环境通过 MCP 对外，外部 agent 
   - 补货（seg-depth）：完整脚本策略 8/8（每局 58 s 仿真时间）；不称重（各自放进自己一侧的箱子）4/8，靠运气；不叠放（红块并排放进 tote_a）失败；没有上报肥皂也算失败；肥皂 0/8 进箱。
   - 测试：`tests/` 95 → 114 通过（约 74 s；最慢单个 2.8 s，是补货种子 1）。测试里的循环都有上限，不写 episode log。
 
+### 46. 双臂协作场景和四种协调 harness：接力、搭塔、两张订单、抢托盘；central / central_critique / dialog / dag
+
+- **我的问题**："I do honestly think we should build more complicated scenario + multi robo collaboration first. currently scenario being too trival."
+- **一开始的方案**：按 docs/multi-arm-plan.md 做场景 1、2、4、5（drawer 在另一个分支），每个场景都有脚本解法，计划里说单臂做不到的，再加一个单臂做不到的测试；然后按计划表做四种协调 harness，用脚本模型测。sim 缺多容器和 `place_on`，先从 feat/hard-tasks 用 cherry-pick 摘两个提交，`place_on` 按原样抄过来；布局放在新建的 `cell_layouts.py` 里，server 的 `reset_scene` 和工具也自己接。
+- **遇到的问题**：
+  - 做的过程中 feat/hard-tasks、feat/mcp-skills 先后合进了 feat/multi-arm。摘过来的提交和它们重复；`cell_layouts.py` 和已有的 `layouts.py` 成了两套平行的机制；server.py 的 MCP 工具由另一个分支负责，这边不能改。
+  - 计划里有几个数按实测得改：
+    - 私有区内圈 0.14 m：B 去抓离底座 0.143 m 的方块，悬停点的 IK 差 4.4 mm（unreachable）。
+    - 方位角放宽到 ±80°：76° 处的方块，从 look pose 解 IK 差 171 mm。
+    - 私有区离另一臂 ≥ 0.38 m：contested 种子 1，A 去抓 (0.21, −0.18) 的方块，B 同时在托盘里放东西，两臂相机支架相撞 25 N。两个指尖相距约 16 cm，相机支架比指尖更往外伸。
+    - 计划的 8 cm 托盘放六个物体：托盘只有四个槽。改成四个方块以后也偶尔放不下：一个方块落点偏了 3.7 mm，最后一个槽的间隙不到 3 cm，tray_full，1/20。
+    - two_orders 里的 7 cm 高盒子：cell 规则让搬运高度比最高的物体再高 2 cm，盒子在场时悬停点在 0.102–0.115 m，在这个高度 tote_a 靠近底座的槽够不到（差 4.0 mm）。
+  - two_orders 的第一版脚本让两臂同时各干各的：A 从 tote_a（−y）转到 +y 去抓绿块，B 从 tote_b（+y）转到 −y 去抓红块，两只臂的扫掠都穿过共享区，种子 1–3 都撞了（40–54 N，blocked）。两臂同时把东西搬过自己正前方放进箱子，种子 9 夹爪对夹爪 90 N。A 在 B 的交接点拿红块时，碰倒了 3.5 cm 外的罐子。
+  - relay_slip：原有的 delayed slip 只会把东西弹出箱子。计划写的是"交接点上的方块在 A 报成功之后滑 4 cm"，可 pick 是按名字、按当前感知去抓的，只滑 4 cm 时 B 照样抓得到，测不出"B 要先看一眼"。
+  - 颜色感知按最接近的色相认物体，黄方块和黄肥皂分不开。
+- **考虑过的方案**：
+  - sim 功能：cherry-pick vs 自己再写一份：先用 cherry-pick（代码一样，合并时冲突少）。feat/multi-arm 合进 hard-tasks 以后，把摘过来的三个提交丢掉（只在本地，没推过），fast-forward 到 feat/multi-arm 再重做：布局并进 `layouts.py`，多容器、`place_on`、没有托盘的场景都用现成的。
+  - 场景可解性：通过 MCP 测 vs 在 sim 层用 start / advance 测：当时 `place_on` 和带名字的 `place_in_tray` 还不是 MCP 工具，所以场景都在 sim 层测（和 test_hard_tasks.py 一样）。harness 用真的 MCP server 测，场景用 relay。feat/mcp-skills 合进来之后，再加上通过 MCP 的 tower（dag，用 `place_on`）和 two_orders（central，箱子按名字）。
+  - relay_slip：只滑 4 cm vs 一直滑到对方够不到：选后者（`setup.slide_back`）。方块往放下它的那只臂的底座方向至少滑 4 cm，一直滑到离另一只臂的底座 0.37 m（环外），和别的物体留 3 cm。这样 B 的 pick 会 unreachable，A 必须重新放一次。
+  - 托盘：照计划用 8 cm 放六个 vs 改：改成 9 cm、四个方块（每臂两个），槽距 3.9 cm。
+  - two_orders：保留高盒子、改搬运规则 vs 去掉盒子：去掉盒子，杯子留着当干扰物。搬运规则是 hard-tasks 那边的，这次不改。
+  - 脚本解法里两臂什么时候并行：只在两臂都从 park 出发、去各自私有区抓东西时并行；搬运和进共享区一次只让一只臂。relay 的流水线是个例外：B 从交接点 S1 去箱子的同时，A 去 12 cm 外的 S2，实测 20/20 没有接触。
+  - harness 的结构：两个 agent 组（每只臂一组，各自的请求在锁步时钟上排队）vs 一个组、由 harness 统一下发：选一个组。dialog 是"两边都发过言才执行"，dag 是"按波次下发"，都是 harness 收齐一轮的动作，再用一次 run_parallel 发出去，结果是确定的，也不用改 server。代价：一个波次要等两只臂都做完才开始下一波，先做完的臂不能马上接着干。
+  - 共享区规则放哪：写进提示词 vs 写在代码里：两处都写。提示词告诉模型规则；代码（`lens_conflict`、dag 的 `_wave`）把违规的动作真正拦下来。dialog 拦下的动作会写回留言板，dag 会先自动 park 挡路的臂。central_critique 的检查者是 LLM，按 HMAS-2 的做法，不加代码拦截。
+- **最后的方案**：
+  - sim：`setup.slide_back`（`src/robomcp/sim.py:1006` 记下第 n 次放到桌面，`_slide_back` :1034 在 `settle_pending` 里执行；多臂时作为世界任务在时钟上落定，和 `_bounce_out` 一样）。b8c339c。
+  - 场景 `cell_tower.xml`（每侧两个方块，共享区中间一个只画不碰的标记）、`cell_orders.xml`（tote_a / tote_b，四个方块、罐子、肥皂、杯子）、`cell_contested.xml`（9 cm 托盘放在共享区中间）。`src/robomcp/layouts.py` 加了按可达区域取点的布局：私有区（`private` :163，离自己 0.17–0.31 m、方位 ±65°、离另一只臂 ≥ 0.40 m）、共享区、物体间隔 6 cm；`relay_layout` :193、`tower_layout` :199、`orders_layout` :205；`RELAY_SPOTS` :149、`ORDER_HANDOVER` :152。合进 feat/mcp-skills 以后，`reset_scene(seed)` 直接用这些布局。3581739。
+  - 任务 `src/robomcp/agent/tasks_cell.py`：relay、relay_slip、tower、two_orders、contested，都读真值。tower（`tower_built` :33）要求从下到上是红、蓝、绿、黄，每层高 0.75–1.25 个方块，都在底块轴线 1.5 cm 以内，底块离标记 2 cm 以内，没有臂还夹着东西。tasks.py 里只加了 import 和 `TASKS += CELL_TASKS`。0d0f61e、f9e294e。
+  - harness `src/robomcp/agent/coordination.py`：几何事实（`reaches` :59、`zone` :66、`arm_zone` :91、`facts` :103、`check_action` :119、`lens_conflict` :137）；`solve_central` :238；`solve_central_critique` :260（规划者 + 每只臂一个检查者，最多改 2 次，输入是状态-动作历史）；`solve_dialog` :311（每轮最多 4 条留言，两边都发过言、最后一条是同意才执行，代码检查不过就写回留言板）；`solve_dag` :435（依赖图，`_wave` :398 按波次下发、自动 park、够不到的节点在代码里拒绝，最多重规划 2 次，infeasible 只上报一次）。harness.py 加了四个预设（:89 起）和分派（:422）。1034aeb；测试 4db7b11、8f0f6f5；合并 b0595a0。
+- **数据**（脚本解法，sim 层，oracle 感知，种子 1–20；测试里跑种子 1–5）：
+  - relay：一次只动一只臂 20/20，64.8 s 仿真时间；流水线 20/20，43.2 s；都没有臂间接触。A 去装箱、B 去抓方块，都是 unreachable。
+  - relay_slip：A 重新放一次 20/20，76.2 s；不恢复（B 抓不到就放弃）的版本，种子 1 失败。
+  - tower：20/20，30.3 s，没有接触；A 抓不到蓝块，B 抓不到红块。
+  - two_orders：20/20，66.2 s，没有接触；不上报肥皂就不算完成；A 抓不到红块，B 抓不到绿块，A 够不到 tote_b。
+  - contested：轮流进共享区 20/20，29.3 s，没有接触；两臂同时 place_in_tray（选到同一个槽）：有接触或失败，任务不成功。
+  - 每个场景所有种子的用时都相同：每个技能的运动时长是固定的。
+  - harness（脚本模型，真 MCP server）：relay 上 dag 按依赖图 42.2 s，同样 12 个节点串成一条链 60.8 s；有 4 个波次两臂同时动，3 次自动 park。central 的流水线脚本也是 42.2 s，4 次 run_parallel。tower 上 dag 用 `place_on` 种子 1、2 都成功，29.8 s，3 次自动 park，没有臂间接触。two_orders 上 central 种子 1 成功，没有接触。四种 harness 的成功、恢复（方块滑走）测试都通过；dialog 和 dag 是在代码里拦下了 B 够不到的 pick，没有真的发给机械臂。
+  - 测试：新增 74 个（test_cell_tasks.py 57 个约 24 s，test_coordination.py 17 个约 17 s）。
+  - 没做的：没跑真 LLM 评测（平台实验正在用 worker）；两臂同时横扫正前方的碰撞，lens 检查和 dag 都还拦不住；contested 还没有通过 MCP 的 harness 测试；colour-depth 感知在 two_orders 里分不开黄方块和黄肥皂。
+
 ### 47. 新技能接成 MCP 工具：八个双臂任务第一次能从工具层跑通
 
 - **我的问题**："go 做吧开"（批准的计划第 3 步是"新技能接成 MCP 工具"）
