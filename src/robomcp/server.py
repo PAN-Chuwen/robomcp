@@ -68,6 +68,7 @@ from pydantic import Field
 from robomcp import safety
 from robomcp.layouts import scene_layout
 from robomcp.sim import MODEL_DIR, POSE_EVERY, Job, SkillError, TabletopSim
+from robomcp.tools import GATED_TOOLS, MOTION_TOOLS, TOOLS
 
 OUT_DIR = Path(__file__).resolve().parents[2] / "out"
 
@@ -86,13 +87,14 @@ sim = TabletopSim()
 # MuJoCo's OpenGL context. Sync tools would run in worker threads and rendering would hang.
 
 
-ENV_SOURCES = ["sim.py", "server.py", "safety.py", "perception.py"]  # code that decides what the environment does
+# Code that decides what the environment does (paths relative to the package): a change here can change a replay.
+ENV_SOURCES = ["sim/*.py", "primitives/*.py", "server.py", "tools.py", "safety.py", "perception.py", "layouts.py"]
 
 
-def _digest(paths: list[Path]) -> str:
+def _digest(paths: list[Path], root: Path | None = None) -> str:
     h = hashlib.sha256()
     for p in paths:
-        h.update(p.name.encode())
+        h.update((str(p.relative_to(root)) if root else p.name).encode())
         h.update(p.read_bytes())
     return h.hexdigest()[:16]
 
@@ -101,7 +103,8 @@ def environment_fingerprint() -> dict:
     """What a replay must match to reproduce an episode: model files, environment code, physics engine."""
     pkg = Path(__file__).parent
     return {"model": _digest(sorted(p for p in MODEL_DIR.rglob("*") if p.is_file())),
-            "code": _digest([pkg / f for f in ENV_SOURCES]), "mujoco": mujoco.__version__}
+            "code": _digest(sorted(p for pattern in ENV_SOURCES for p in pkg.glob(pattern)), pkg),
+            "mujoco": mujoco.__version__}
 
 
 class EpisodeLog:
@@ -158,36 +161,26 @@ def _result(ok: bool, message: str, error: str | None = None) -> dict:
     return {"ok": ok, "message": message, "error": error, "scene": sim.observe()}
 
 
-# Skill tools → (simulator skill, the tool arguments it takes, in order). `park` is the look pose: arm upright.
-SKILLS: dict[str, tuple[str, tuple[str, ...]]] = {
-    "pick": ("pick", ("object_name",)), "place_in_tray": ("place_in_tray", ()), "place_at": ("place", ("x", "y")),
-    "move_to": ("move_to", ("x", "y", "z")), "set_gripper": ("set_gripper", ("open",)), "go_home": ("go_home", ()),
-    "park": ("look_pose", ()),
-    "place_on": ("place_on", ("object_name",)), "weigh": ("weigh", ()), "grip_handle": ("grip_handle", ("drawer",)),
-    "pull": ("pull", ("dx", "dy")), "release": ("release", ()), "rake": ("rake", ("object_name",)),
-}
-# Optional tool arguments, passed to the skill by keyword only when given (absent from the args otherwise, so a
-# single-arm place_in_tray logs and replays exactly as before `tray` existed).
-OPTIONAL: dict[str, tuple[str, ...]] = {"place_in_tray": ("tray",)}
 INSTANT = {"get_scene", "report_infeasible"}  # answer at the current step; time does not pass
 MAX_WAIT_S = 60.0
 
 
-def _skill_args(tool: str, args: dict) -> tuple[tuple, dict]:
-    """Positional and keyword arguments of the simulator skill behind `tool`."""
-    return (tuple(args[k] for k in SKILLS[tool][1]),
-            {k: args[k] for k in OPTIONAL.get(tool, ()) if args.get(k) is not None})
+def _primitive_args(tool: str, args: dict) -> tuple[tuple, dict]:
+    """Positional and keyword arguments of the motion primitive behind `tool` (robomcp.tools)."""
+    t = TOOLS[tool]
+    return tuple(args[k] for k in t.args), {k: args[k] for k in t.optional if args.get(k) is not None}
 
 
 def _value(tool: str, result: Any) -> dict:
-    """What a finished skill reports besides ok / message / error: weigh's reading."""
-    return {"grams": result} if tool == "weigh" and isinstance(result, (int, float)) else {}
+    """What a finished primitive reports besides ok / message / error: weigh's reading."""
+    key = TOOLS[tool].reports
+    return {key: result} if key and isinstance(result, (int, float)) else {}
 
 
 def _gate(tool: str, args: dict) -> str | None:
     """The safety gate in the frame of the arm that would move."""
     arm = sim.arms[args.get("arm", "a")]
-    return safety.check(tool, {k: args[k] for k in SKILLS[tool][1]}, base=(float(arm.base[0]), float(arm.base[1])),
+    return safety.check(tool, {k: args[k] for k in TOOLS[tool].args}, base=(float(arm.base[0]), float(arm.base[1])),
                         yaw=arm.yaw, arm=arm.key)
 
 
@@ -279,9 +272,10 @@ class Clock:
                 return "unknown_arm", f"unknown arm {arm!r}, arms: {sorted(sim.arms)}"
             arms.append(arm)
             if tool == "run_parallel":
-                if sub.get("tool") not in SKILLS:
-                    return "invalid_args", f"run_parallel runs skills ({', '.join(SKILLS)}), not {sub.get('tool')!r}"
-                missing = [k for k in SKILLS[sub["tool"]][1] if k not in sub_args]
+                if sub.get("tool") not in MOTION_TOOLS:  # (the logged message keeps its old wording)
+                    return ("invalid_args",
+                            f"run_parallel runs skills ({', '.join(MOTION_TOOLS)}), not {sub.get('tool')!r}")
+                missing = [k for k in TOOLS[sub["tool"]].args if k not in sub_args]
                 if missing:
                     return "invalid_args", f"{sub['tool']} needs {', '.join(missing)}"
         if len({self.group_of[a] for a in arms}) > 1:
@@ -345,21 +339,21 @@ class Clock:
             return self._finish(call, {"ok": True, "message": "ended", "error": None})
         if call.tool == "wait":
             steps = round(call.args["seconds"] / sim.model.opt.timestep)
-            call.jobs = [sim.start_world("wait", TabletopSim._settle_steps(steps))]
+            call.jobs = [sim.start_world("wait", TabletopSim.settle_steps(steps))]
         else:
             subs = call.args["calls"] if call.tool == "run_parallel" else [{"tool": call.tool, "args": call.args}]
             for sub in subs:
                 tool, args = sub["tool"], sub.get("args", {})
                 entry: dict = {"tool": tool, "args": args, "arm": args.get("arm", "a"), "start_step": call.start_step,
                                "end_step": call.start_step, "job": None}
-                reason = _gate(tool, args) if tool in safety.GATED_TOOLS else None
+                reason = _gate(tool, args) if tool in GATED_TOOLS else None
                 if reason:
                     entry.update(ok=False, message=f"blocked by safety gate: {reason}", error="gate_blocked",
                                  blocked=True)
                 else:
                     try:
-                        pos, kw = _skill_args(tool, args)
-                        entry["job"] = sim.start(entry["arm"], SKILLS[tool][0], *pos, **kw)
+                        pos, kw = _primitive_args(tool, args)
+                        entry["job"] = sim.start(entry["arm"], TOOLS[tool].primitive or "", *pos, **kw)
                         call.jobs.append(entry["job"])
                     except SkillError as e:  # arm_busy: two calls in one run_parallel for the same arm
                         entry.update(ok=False, message=str(e), error=e.code)
@@ -435,14 +429,14 @@ class Clock:
 
     @staticmethod
     def _skill_alone(tool: str, args: dict) -> dict:
-        reason = _gate(tool, args) if tool in safety.GATED_TOOLS else None
+        reason = _gate(tool, args) if tool in GATED_TOOLS else None
         if reason:
             sim.settle_pending()
             return _blocked(reason)
         sim.settle_pending()
-        pos, kw = _skill_args(tool, args)
+        pos, kw = _primitive_args(tool, args)
         try:
-            out = getattr(sim, SKILLS[tool][0])(*pos, arm=args.get("arm", "a"), **kw)
+            out = sim.run(TOOLS[tool].primitive or "", *pos, arm=args.get("arm", "a"), **kw)
         except SkillError as e:
             return _result(False, str(e), e.code)
         st = _status(tool, out)

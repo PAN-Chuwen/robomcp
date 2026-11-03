@@ -15,7 +15,9 @@ import robomcp.server as server
 from robomcp import safety
 from robomcp.agent.harness import model_tools
 from robomcp.perception import make_perception
-from robomcp.sim import RAKE_TARGET_R, WEIGH_MIN_R, TabletopSim
+from robomcp.primitives.rake import RAKE_TARGET_R
+from robomcp.primitives.weigh import WEIGH_MIN_R
+from robomcp.sim import TabletopSim
 
 TIMEOUT_S = 60.0
 

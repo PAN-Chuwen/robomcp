@@ -13,7 +13,10 @@ from robomcp.agent.tasks import HEAVY, LIGHT, TASKS
 from robomcp.layouts import (BIN_XY, HANOI_BLOCKS, PEG_A, PEG_B, PEG_LENS, RELAY_SPOT, WEIGHT_CUBES,
                               scene_layout)
 from robomcp.perception import make_perception
-from robomcp.sim import LOOK_Q, RAKE_TARGET_R, WEIGH_MIN_R, SkillError, TabletopSim
+from robomcp.primitives.pick_place import _grasp_point, place
+from robomcp.primitives.rake import RAKE_TARGET_R
+from robomcp.primitives.weigh import WEIGH_MIN_R
+from robomcp.sim import LOOK_Q, SkillError, TabletopSim
 
 TASK = {t.key: t for t in TASKS}
 SEEDS = [1, 2, 3, 4, 5]
@@ -77,7 +80,7 @@ def _weigh_point(sim: TabletopSim, arm: str) -> tuple[float, float, float]:
     """Out along the held cube's bearing to 0.28 m: far enough from the base to weigh."""
     a = sim.arms[arm]
     local = a.to_local(sim.tip_position(arm))
-    return tuple(sim._polar(a, 0.28, math.atan2(local[1], local[0]), 0.082))
+    return tuple(a.polar(0.28, math.atan2(local[1], local[0]), 0.082))
 
 
 def _weigh_and_sort(sim: TabletopSim) -> list[float]:
@@ -177,7 +180,7 @@ def test_place_on_builds_a_fourth_level_where_the_fixed_hover_knocks_it_down(wei
             weights.place_on("cube_3", arm="a")
         else:  # carried at the old fixed 0.082 (place in the cell now carries clear of the stack): through level 3
             top = weights.perceived_state("cube_3").position
-            weights._drive(weights.place_steps(weights.arms["a"], top[0], top[1], support_z=top[2] + 0.012,
+            weights._drive(place(weights, weights.arms["a"], top[0], top[1], support_z=top[2] + 0.012,
                                                hover_z=0.082))
         weights.look_pose(arm="a")
         weights._settle(200)
@@ -371,7 +374,7 @@ def test_the_grasp_point_shifts_so_the_fixed_jaw_clears_a_wide_block(hanoi):
     clearance instead of 3), 1 mm away from it over the 22 mm one."""
     a = hanoi.arms["a"]
     for name, shift in (("blue_block", -0.005), ("orange_block", 0.001)):
-        x, y = hanoi._grasp_point(a, name, 0.20, 0.0)
+        x, y = _grasp_point(hanoi, a, name, 0.20, 0.0)
         assert (x - 0.20, y) == pytest.approx((shift, 0.0), abs=1e-6)
 
 

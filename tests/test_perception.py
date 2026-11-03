@@ -6,7 +6,8 @@ import numpy as np
 import pytest
 
 from robomcp.perception import CameraPerception, make_perception
-from robomcp.sim import APPROACH_HEIGHT, TabletopSim
+from robomcp.primitives.pick_place import APPROACH_HEIGHT
+from robomcp.sim import TabletopSim
 
 LAYOUT = {"red_cube": (0.20, 0.08), "green_cube": (0.24, -0.02), "blue_cube": (0.18, -0.09)}
 
