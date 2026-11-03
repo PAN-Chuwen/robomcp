@@ -71,7 +71,7 @@ robomcp/
     │   │   ├── drawer.py           # grip_handle, pull, release
     │   │   └── rake.py             # pull an out-of-reach item in with the rake
     │   ├── perception.py           # Perception seam: oracle | seg-depth | colour-depth (top RGB-D camera)
-    │   ├── safety.py               # deterministic gate on move_to / place_at coordinates and pull length (tools.GATED_TOOLS)
+    │   ├── safety.py               # deterministic gate on move_to / place_at coordinates and pull length (its own GATED_TOOLS)
     │   ├── layouts.py              # seeded layouts for the cell* scenes (pure functions of a Random); reach regions
     │   │                           #   (private, in_lens), relay staging spots, handover spots
     │   └── model/                  # SO-101 MJCF + STL meshes (MuJoCo Menagerie, Apache-2.0); scene.xml
@@ -86,10 +86,17 @@ robomcp/
     │                               #   cell_restock.xml (drawer, cup over an item, look-alike weights, soap, two totes),
     │                               #   cell_tower.xml (two cubes per side, a build mark in the lens), cell_orders.xml
     │                               #   (tote_a / tote_b, cubes, can, soap, cup), cell_contested.xml (9 cm tray in the lens)
-    ├── server.py                   # THE MCP BOUNDARY (MCPServer, stdio): 22 async tools; Clock: lockstep clock for several
-    │                               #   arms (agent groups, rounds, ticks); writes the episode log (start / end step)
-    ├── tools.py                    # tool catalogue: every MCP tool, its motion primitive and arguments, gated?, two-arm
-    │                               #   only?, takes `arm`? Read by server, safety and harness (one source of truth)
+    ├── server/                     # THE MCP BOUNDARY (`python -m robomcp.server`, stdio); __init__ imports nothing
+    │   ├── app.py                  # MCPServer + the 22 async tool functions (each one's signature = its MCP schema),
+    │   │                           #   reset_scene (layout from robot.layouts.reset_layout), recording; `env`
+    │   ├── env.py                  # Env: the simulator, its Clock and the episode log in one object (tests and replay
+    │   │                           #   swap env.sim / env.clock / env.episode)
+    │   ├── clock.py                # Clock(env): lockstep clock for several arms (agent groups, rounds, ticks), how one
+    │   │                           #   call runs (catalogue args, safety gate, start / end step); one-arm sync path
+    │   ├── episode_log.py          # EpisodeLog(path, sim): observation + truth + poses + events per call;
+    │   │                           #   environment_fingerprint (ENV_SOURCES: robot/**, server/**)
+    │   └── tools.py                # tool catalogue: every MCP tool, its motion primitive and arguments, two-arm only?,
+    │                               #   takes `arm`? Read by the clock and the harness; light (no simulator)
     ├── agent/                      # ABOVE MCP: model + harness = the agent; talks to the robot only through MCP tools
     │   ├── llm.py                  # OpenAI-compatible client (DeepSeek / Gemini), token + cache accounting
     │   ├── harness.py              # Harness: executor loop, planner and verifier sub-agents, traces; config axes
@@ -234,12 +241,12 @@ API key: `DEEPSEEK_API_KEY` or `GEMINI_API_KEY` in `.env` (gitignored); on macOS
   (gated: finite, at most 0.10 m), `release()`, `rake(object_name)`, `reset_scene` (`groups`: the arms each agent
   controls), `report_infeasible`, `end_agent`, `run_parallel` (several motion tools of one agent at the same step),
   `start_recording`, `save_recording`. Every motion tool and `get_scene` / `wait` / `report_infeasible` / `end_agent`
-  take `arm` (default `a`); the full list with each tool's primitive and flags is `robomcp.tools.CATALOGUE`. Motion
+  take `arm` (default `a`); the full list with each tool's primitive and flags is `robomcp.server.tools.CATALOGUE`. Motion
   tools return `{ok, message, error, scene}`; `error` is a failure code
   (`SkillError` in `robot/sim/types.py`: `grasp_missed`, `blocked`, `unreachable`, … plus `gate_blocked`, and from the clock
   `invalid_args`, `unknown_arm`, `group_busy`, `agent_ended`, `reset`).
 - Harness hides `look`, `start_recording`, `save_recording`, `reset_scene`, `end_agent`, `run_parallel` from the model
-  (`HIDDEN_TOOLS`); `park` / `wait`, the cell tools (`tools.MULTI_ARM_TOOLS`) and the `arm` / `tray` arguments are
+  (`HIDDEN_TOOLS`); `park` / `wait`, the cell tools (`server.tools.MULTI_ARM_TOOLS`) and the `arm` / `tray` arguments are
   shown only in scenes with several arms (the single-arm tool list is what it was). There, motion tool
   calls the model issues in one message go out as one `run_parallel`, and the harness calls `end_agent` when the
   model is done. `HarnessResult.sim_seconds` (eval rows, platform metric `sim_seconds`): the clock when the last call
@@ -289,7 +296,7 @@ API key: `DEEPSEEK_API_KEY` or `GEMINI_API_KEY` in `.env` (gitignored); on macOS
 
 - A run is a trace v3 (`<run>.jsonl`, agent side; each robot call carries its `step`) plus the environment's episode log (`<run>.env.jsonl`, observation + ground truth per call, written by the server when `ROBOMCP_EPISODE_LOG` is set). Each step record also carries `poses`: 25 Hz frames of every
   body's world pose during that call (`pose_bodies` in the header), which the 3D replay animates. Every robot call in the harness must go through `Harness._call`, or step numbers stop matching.
-- Layers: `robot/` is below MCP (what a real cell has; only `robot/sim/` is simulation), `server.py` + `tools.py` are
+- Layers: `robot/` is below MCP (what a real cell has; only `robot/sim/` is simulation), `server/` is
   the boundary, `agent/` is above it and should reach the robot only through MCP tools, `eval/` scores and replays
   from the environment's own record, `apps/` are entry points. Known leak: `agent/coordination.py` imports arm bases
   from `robot/layouts.py` (docs/development.md).
@@ -302,12 +309,12 @@ API key: `DEEPSEEK_API_KEY` or `GEMINI_API_KEY` in `.env` (gitignored); on macOS
   step, never call `mj_step`, use only the simulator's public methods). The synchronous methods (`sim.pick`,
   `sim.place_in_tray`, …, optional `arm=`, default the first arm) drive one to completion in the old stepping order, so
   single-arm episode logs replay unchanged; `start(arm, primitive)` + `advance(until=…)` run several arms on one clock.
-  A new motion tool = a primitive in `robot/primitives/` + its `PRIMITIVES` entry + a `Tool` in `tools.CATALOGUE` + the
-  `@server.tool()` function (its MCP schema); `tests/test_tools_catalogue.py` checks they agree. Scripted disturbances
+  A new motion tool = a primitive in `robot/primitives/` + its `PRIMITIVES` entry + a `Tool` in `server/tools.py` + the
+  `@server.tool()` function in `server/app.py` (its MCP schema); `tests/test_tools_catalogue.py` checks they agree. Scripted disturbances
   (slip, co-worker, slide_back) belong to `robot/sim/disturbances.py`, not to a primitive. Any change under `robot/`,
-  `server.py` or `tools.py` (`server.ENV_SOURCES`) changes the environment fingerprint in new episode logs. Arm keys: `a` (single-arm scenes, prefix ""), `a` / `b` in the cell (prefixes `a_` / `b_`).
+  `server/` (`episode_log.ENV_SOURCES`) changes the environment fingerprint in new episode logs. Arm keys: `a` (single-arm scenes, prefix ""), `a` / `b` in the cell (prefixes `a_` / `b_`).
   Multi-arm `observe()` / `truth()` carry `grippers: {key: …}` instead of `gripper`; idle arms park at `LOOK_Q`.
-- Lockstep clock (several arms; protocol in the `server.py` docstring): physics advances only while no agent group
+- Lockstep clock (several arms; protocol in the `server/clock.py` docstring): physics advances only while no agent group
   is deciding, so a group that never calls freezes everyone until `end_agent`. One call per group at a time
   (`group_busy`); after `end_agent` only instant calls (`get_scene`, `report_infeasible`), and their step is fixed
   only once every group has ended. Each episode-log step carries `group`, `start_step`, `end_step` (`calls` for

@@ -14,7 +14,7 @@ eval platform (queue, workers, statistics, 3D replay) that measures which harnes
         │              MinIO artifacts │          hierarchical | orchestrator | code | dsh | world_model)
         │                              │                 │  MCP (stdio)
         │                              │                 ▼
-        └── experiments = suite × agent version × seeds   server.py  22 tools (tools.py), writes the episode log
+        └── experiments = suite × agent version × seeds   server/     22 tools (server/tools.py), episode log
                                                           ▼
                                        robot/primitives/  pick, place, weigh, rake … (one per motion tool)
                                                           ▼
@@ -25,7 +25,7 @@ eval platform (queue, workers, statistics, 3D replay) that measures which harnes
 
 ## What is in here
 
-- **Environment** (`src/robomcp/robot/`: `sim/`, `primitives/`, perception, safety; the MCP boundary `server.py`, `tools.py`)
+- **Environment** (`src/robomcp/robot/`: `sim/`, `primitives/`, perception, safety; the MCP boundary `server/`)
   - Motion tools (pick, place in the tray, place at x/y, …) return `{ok, message, error, scene}`. Each is carried out
     by a motion primitive: a deterministic controller (IK, approach, grasp, stall check). The model decides which
     tool to call; the geometry stays in code.
