@@ -19,6 +19,7 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from robomcp.agent.prompts import CONSOLIDATE_PROMPT, DISTILL_PROMPT
 from robomcp.agent.harness import MAX_LESSON_CHARS, MAX_LESSONS, TRACE_DIR, Harness, _json, harness_config
 
 if TYPE_CHECKING:
@@ -29,19 +30,6 @@ MAX_NEW = 2  # lessons distilled from one episode
 NEAR_DUPLICATE = 0.9  # difflib ratio on normalised text above which two lessons count as the same (0.85 merged
 # "当A时，先 get_scene 再决定" with "当B时，…": short lessons share most of their template)
 SUMMARY_LINES, LINE_CHARS = 60, 200
-
-DISTILL_PROMPT = """你在帮一台桌面/装箱机械臂的 agent 积累经验。下面是一集任务的记录：任务、结果（由环境真值判定，不是 agent 自己的说法）、
-agent 的动作记录，以及事后才知道的真值事实（agent 当时看不到）。写出 0 到 2 条经验，让 agent 以后在别的场景里不再犯同样的错。
-要求：
-- 每条一句话，写成"当……时，……"，说清楚该怎么做，不超过 80 个字；
-- 要通用：不写坐标、距离、seed，不写场景里的物体名（用类别描述，比如"倒扣的杯子""高盒子"），工具名可以写；
-- 只写记录真正支持的经验；看不出原因、或者没有可学的，就返回空列表。
-只输出 JSON：{"lessons": ["..."]}"""
-
-CONSOLIDATE_PROMPT = """下面是一台机械臂 agent 积累的经验，带编号，标"新"的是刚加的。整理成一份不超过 {n} 条的清单：
-合并重复或意思相近的条目（保留更具体、更可执行的说法），两条矛盾时保留新的，不要加记录里没有的内容；
-每条一句话，不超过 80 个字，不写坐标、距离和场景里的物体名。
-只输出 JSON：{{"lessons": [{{"text": "经验", "from": [合并自哪些编号]}}]}}"""
 
 _NUMBERS = re.compile(r"\d+\.\d+|\d+\s*(?:mm|cm|m(?![a-z])|毫米|厘米|米)|[(（]\s*-?\d")
 _SEED = re.compile(r"seed|种子", re.I)

@@ -8,8 +8,9 @@ import json
 
 import pytest
 
-from robomcp.agent.architectures import ORDER_PROMPT, PLANNER_B
-from robomcp.agent.harness import EXECUTOR_PROMPT, MEMORY_HEADER, Harness, harness_config, memory_note
+from robomcp.agent.prompts import ORDER_PROMPT, PLANNER_B
+from robomcp.agent.harness import Harness, harness_config, memory_note
+from robomcp.agent.prompts import EXECUTOR_PROMPT, MEMORY_HEADER
 from robomcp.agent.memory import consolidate, distill, learn, merge, truth_diff
 from robomcp.eval.tasks import TASKS
 from test_architectures import Scripted  # tests/ is on sys.path (pytest rootdir-relative import)
