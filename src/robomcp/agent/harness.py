@@ -23,11 +23,13 @@ from mcp.client.stdio import StdioServerParameters
 from robomcp.agent.llm import LLM, PROJECT_ROOT, Usage, mcp_to_openai_tools
 from robomcp.server.tools import ARM_TOOLS, MULTI_ARM_TOOLS
 from robomcp.agent.loop import Run, tool_loop
-from robomcp.agent.observation import parse_json, parse_json_strict
+from robomcp.agent.observation import parse_json_strict
 from robomcp.agent.plugins import Plugin
+from robomcp.agent.plugins.planning import Planning
 from robomcp.agent.plugins.recovery import Recovery
 from robomcp.agent.plugins.reobserve import Reobserve
-from robomcp.agent.prompts import EXECUTOR_PROMPT, MEMORY_HEADER, PLANNER_PROMPT, VERIFIER_PROMPT
+from robomcp.agent.plugins.verify import Verify
+from robomcp.agent.prompts import EXECUTOR_PROMPT, MEMORY_HEADER
 
 TRACE_DIR = PROJECT_ROOT / "out" / "traces"
 # v3: the trace holds the agent side (plan, tool calls, verdicts); each robot call carries the index of its step
@@ -270,27 +272,6 @@ class Harness:
         they judge from facts."""
         return prompt + memory_note(self.config)
 
-    # --------------------------------------------------------------- sub-agents
-
-    def _plan(self, goal: str, scene: str) -> dict:
-        msg = self.llm.chat([
-            {"role": "system", "content": self._with_memory(PLANNER_PROMPT)},
-            {"role": "user", "content": f"任务：{goal}\n当前场景：{scene}"},
-        ])
-        return parse_json(msg.content or "") or {"feasible": True, "reason": "planner output unparsable", "steps": []}
-
-    def _verify(self, goal: str, before: str, after: str, claim: str, res: RunResult | None = None) -> dict:
-        # Facts beside the scenes: a part of an order explained in prose but never reported is not done.
-        facts = ""
-        if res is not None:
-            facts = (f"\n已上报的不可行原因（report_infeasible）：{res.reported or '无'}"
-                     f"\n失败记录：{'；'.join(f'第{s}步 {t}: {c}' for s, t, c in res.failures) or '无'}")
-        msg = self.llm.chat([
-            {"role": "system", "content": VERIFIER_PROMPT},
-            {"role": "user", "content": f"任务：{goal}\n执行者的说法：{claim}\n执行前的场景：{before}\n执行后的场景：{after}{facts}"},
-        ])
-        return parse_json(msg.content or "") or {"passed": False, "reason": "verifier output unparsable"}
-
     # ----------------------------------------------------------------- the loop
 
     async def _call(self, robot: Client, res: RunResult, name: str, args: dict, by: str = "harness",
@@ -323,10 +304,12 @@ class Harness:
                                "step": step})
         return result if raw else out
 
-    def loop_plugins(self) -> list[Plugin]:
-        """The plugins every executor loop of this harness gets from the config axes (fresh per loop)."""
+    def run_plugins(self) -> list[Plugin]:
+        """This run's plugins from the config axes, in hook order (fresh for every run)."""
         return [*([Recovery()] if self.config["recovery"] == "guided" else []),
-                *([Reobserve()] if self.config["reobserve"] else [])]
+                *([Planning()] if self.config["planning"] == "upfront" else []),
+                *([Reobserve()] if self.config["reobserve"] else []),
+                *([Verify()] if self.config["verification"] == "end" else [])]
 
     async def _executor(self, robot: Client, tools: list[dict], messages: list[dict], res: RunResult,
                         max_turns: int | None = None, on_result=None, on_done=None, handlers=None,
@@ -335,11 +318,11 @@ class Harness:
         on_result(name, args, out) -> text appended to a tool result; on_done() -> a message that sends the executor
         back to work, or None; handlers: {tool name: async (args) -> str} for tools the harness answers itself;
         on_step(messages) before every model request (compaction). Order: recovery, these hooks, reobserve."""
-        plugins = self.loop_plugins()
+        plugins = list(self._run.plugins)
         hooks = _Hooks(on_result, on_done, handlers or {}, on_step)
         at = 1 if plugins and isinstance(plugins[0], Recovery) else 0
         plugins.insert(at, hooks)
-        return await tool_loop(Run(self, robot, res), messages, tools, plugins, max_turns)
+        return await tool_loop(self._run, messages, tools, plugins, max_turns)
 
     async def _parallel(self, robot: Client, res: RunResult, calls: list[tuple[str, dict]]) -> list[str]:
         """Skill calls the model issued together, started at the same sim step (run_parallel); one result text per
@@ -395,38 +378,29 @@ class Harness:
         return self._finish(res, t0)
 
     async def _solve(self, robot: Client, tools: list[dict], goal: str, scene: str, res: RunResult) -> None:
+        self._run = run = Run(self, robot, res, goal, scene, self.run_plugins())
         if self.config["harness"] != "classic":
             from robomcp.agent import architectures, coordination
 
             solvers = {**architectures.SOLVERS, **coordination.SOLVERS}
             await solvers[self.config["harness"]](self, robot, tools, goal, scene, res)
             return
-        user = f"任务：{goal}"
-        if self.config["planning"] == "upfront":
-            plan = self._plan(goal, scene)
-            res.planner = plan
-            self._log(res, "plan", plan=plan)
-            if not plan.get("feasible", True):
-                res.final_text = f"planner: infeasible — {plan.get('reason')}"
-                # The planner's refusal is the harness's report: infeasible orders only count when reported.
-                await self._call(robot, res, "report_infeasible", {"reason": str(plan.get("reason"))})
-                return
-            user += "\n计划步骤：" + "；".join(plan.get("steps", []))
-
+        # The classic skeleton: plugins before the loop (planning may end the run), the executor loop, then plugins
+        # after it (verify may send the executor back with a fresh turn budget).
         messages = [{"role": "system", "content": self._with_memory(EXECUTOR_PROMPT)},
-                    {"role": "user", "content": user}]
-        res.final_text = await self._executor(robot, tools, messages, res)
-
-        if self.config["verification"] == "end":
-            for _ in range(self.max_verify):
-                after = await self._call(robot, res, "get_scene", {})
-                verdict = self._verify(goal, scene, after, res.final_text, res)
-                res.verifier_rounds += 1
-                self._log(res, "verify", verdict=verdict)
-                if verdict.get("passed"):
+                    {"role": "user", "content": f"任务：{goal}"}]
+        for p in run.plugins:
+            if await p.before_loop(run, messages) is not None:
+                return
+        while True:
+            res.final_text = await self._executor(robot, tools, messages, res)
+            again = None
+            for p in run.plugins:
+                if again := await p.after_loop(run):
                     break
-                messages.append({"role": "user", "content": f"校验未通过：{verdict.get('reason')}。请根据最新场景继续完成任务。"})
-                res.final_text = await self._executor(robot, tools, messages, res)
+            if not again:
+                return
+            messages.append({"role": "user", "content": again})
 
     def _finish(self, res: RunResult, t0: float) -> RunResult:
         res.seconds = round(time.time() - t0, 1)
