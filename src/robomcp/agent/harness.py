@@ -21,6 +21,7 @@ from mcp.client import Client
 from mcp.client.stdio import StdioServerParameters
 
 from robomcp.agent.llm import LLM, PROJECT_ROOT, Usage, mcp_to_openai_tools
+from robomcp.tools import ARM_TOOLS, MOTION_TOOLS, MULTI_ARM_TOOLS
 
 TRACE_DIR = PROJECT_ROOT / "out" / "traces"
 # v3: the trace holds the agent side (plan, tool calls, verdicts); each robot call carries the index of its step
@@ -30,12 +31,9 @@ TRACE_VERSION = 3
 # Harness-only or not text-model friendly. end_agent and run_parallel are the harness's side of the lockstep clock
 # (robomcp.server): the harness ends its agent's group and batches parallel tool calls itself.
 HIDDEN_TOOLS = {"look", "start_recording", "save_recording", "reset_scene", "end_agent", "run_parallel"}
-# The cell skills (place_on .. rake) are server tools in every scene, offered to the model only with several arms so
-# the single-arm tool list stays as it was (evals stay comparable).
-CELL_TOOLS = {"place_on", "weigh", "grip_handle", "pull", "release", "rake"}
-MULTI_ARM_TOOLS = {"park", "wait"} | CELL_TOOLS  # shown only with several arms; with one arm `arm` / `tray` are hidden
-SKILL_TOOLS = {"pick", "place_in_tray", "place_at", "move_to", "set_gripper", "go_home", "park"} | CELL_TOOLS
-ARM_TOOLS = SKILL_TOOLS | {"get_scene", "report_infeasible", "wait", "end_agent"}  # take `arm`
+# Which tools exist for two-arm scenes, move an arm, or take `arm` comes from the server's catalogue (robomcp.tools).
+# The two-arm tools (park, wait, place_on .. rake) are offered to the model only with several arms, so the single-arm
+# tool list stays as it was (evals stay comparable).
 
 EXECUTOR_PROMPT = """你控制一台桌面机械臂（MuJoCo 仿真）。坐标单位是米：+x 向前，+y 向左，z 向上，桌面 z=0。
 规则：
@@ -366,7 +364,7 @@ class Harness:
             while i < len(calls):
                 # Several arms: consecutive skill calls in one message start together, as one run_parallel.
                 j = i
-                while (self.arms and len(self.arms) > 1 and j < len(calls) and calls[j][1] in SKILL_TOOLS
+                while (self.arms and len(self.arms) > 1 and j < len(calls) and calls[j][1] in MOTION_TOOLS
                        and calls[j][1] not in handlers):
                     j += 1
                 batch = calls[i:j] if j - i >= 2 else calls[i : i + 1]
