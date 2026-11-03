@@ -188,3 +188,7 @@ TASKS = [
          "东西可能被盖住；装不了的东西要说明原因",
          lambda b, a: _restock_done(a), scene="cell_restock"),
 ]
+
+from robomcp.agent.tasks_cell import CELL_TASKS  # noqa: E402  (two-arm collaboration tasks; imports Task from here)
+
+TASKS += CELL_TASKS
