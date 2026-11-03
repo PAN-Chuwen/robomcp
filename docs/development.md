@@ -36,14 +36,6 @@ Active work only; direction and order in `docs/roadmap.md` (details: `scenarios-
       with text lessons on reliability and tokens
 - [ ] `Task` has no perception setting: eval defaults to oracle, so drawer_hidden / deep_bin / restock see hidden
       items; give tasks a required camera mode before LLM evals on the cell
-- [ ] Layer leak: `agent/coordination.py` imports `ARM_BASES` / `ARM_FACING` from `robot/layouts.py`, so the harness
-      knows the cell's geometry from code instead of through MCP. Report arm bases in the scene (or reset result) and
-      read them there; this changes observations, so check old two-arm logs still replay
-- [ ] Coordination: `lens_conflict` and dag check target points only; two arms sweeping across their fronts at once
-      still collide (two_orders, up to 90 N)
-- [ ] Multi-arm episode logs: a call returns one step late when another job runs in that tick; `poses` / `events`
-      per record cover both arms (web timeline would misattribute motion)
-- [ ] Soap in the cell gets flung off the table in 4/8 restock seeds (low-friction contact artefact)
 - [ ] `executor_model` experiment: strong planner, weak executor (flash-lite) on kitting-hard and clutter
 - [ ] dsh on DeepSeek's own model (V4.1-Flash, thinking mode): `llm.py` must send `thinking` and pass
       `reasoning_content` back with tool calls; our DeepSeek default `deepseek-chat` was scheduled for removal
@@ -75,3 +67,17 @@ Active work only; direction and order in `docs/roadmap.md` (details: `scenarios-
 - [ ] Start experiments from the UI (suite version × agent version × seeds × repeats)
 - [ ] CI job for packages/web: `npm ci && npm test && npm run lint && npm run typecheck && npm run build`, plus a
       route-handler test for sign-in against a stubbed API
+
+## Deferred: two arms (single-arm work comes first)
+
+The two-arm cell, its tools and the coordination skeletons (central_critique, dialog, dag; central is classic + the
+two_arm plugin) stay in the code and in the tests, but are not developed further for now. Open items for later:
+
+- [ ] Layer leak: `agent/coordination.py` imports `ARM_BASES` / `ARM_FACING` from `robot/layouts.py`, so the harness
+      knows the cell's geometry from code instead of through MCP. Report arm bases in the scene (or reset result) and
+      read them there; this changes observations, so check old two-arm logs still replay
+- [ ] Coordination: `lens_conflict` and dag check target points only; two arms sweeping across their fronts at once
+      still collide (two_orders, up to 90 N)
+- [ ] Multi-arm episode logs: a call returns one step late when another job runs in that tick; `poses` / `events`
+      per record cover both arms (web timeline would misattribute motion)
+- [ ] Soap in the cell gets flung off the table in 4/8 restock seeds (low-friction contact artefact)
