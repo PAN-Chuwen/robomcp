@@ -56,7 +56,7 @@ TRAY_SLOTS = [(0.45, 0.45), (-0.45, -0.45), (0.45, -0.45), (-0.45, 0.45)]
 SCENES = {"tabletop": "scene.xml", "kitting": "kitting.xml", "clutter": "clutter.xml", "cell": "cell.xml"}
 # Skills the lockstep scheduler can start (TabletopSim.start): each has a `<name>_steps` generator.
 SKILLS = {"pick", "place", "place_in_tray", "move_to", "set_gripper", "go_home", "look_pose",
-          "grip_handle", "pull", "release"}
+          "grip_handle", "pull", "release", "place_on", "weigh"}
 # What an arm gripping a drawer handle may still do; anything else would drag the drawer (SkillError holding_handle).
 HANDLE_SKILLS = {"pull", "release", "set_gripper", "grip_handle"}
 POSE_EVERY = 8  # physics steps between pose frames: 25 Hz at the 5 ms timestep
@@ -66,6 +66,19 @@ TRACKING_LIMIT_RAD = 0.02
 # Largest IK position residual a skill accepts: the grasp succeeds within ~6 mm of the cube centre.
 IK_MAX_RESIDUAL_M = 0.004
 
+# Stacking (docs/multi-arm-plan.md): carry the object over a stack at min(stack top + 0.094, 0.138). The fixed
+# 0.082 hover failed level 4 in 10 / 10 (the carried cube swept the stack); adaptive: 2-5 cubes 10 / 10, lean <= 1.1 deg.
+# 0.138 is just under the highest top-down tip (0.142).
+STACK_HOVER_ABOVE_M = 0.094
+MAX_HOVER_Z = 0.138
+# Weighing by proprioception (scratchpad probe hard2/a_weight.py): payload = (actuator force - the arm's own gravity
+# and bias forces) projected on the tip's vertical Jacobian, held still at a hover. Reads ~5% low (joint friction);
+# a 50 g threshold told 20 g from 100 g in every trial at every position. Closer than WEIGH_MIN_R the shoulder's
+# lever is short and a real servo's load reading is mostly friction, so the skill refuses (too_close_to_weigh)
+# instead of returning a number nobody should trust.
+WEIGH_MIN_R = 0.25
+WEIGH_NOISE_G = 3.0  # uniform sensor noise on top of the model-based estimate, seeded per episode
+GRAVITY = 9.81
 # Drawers (docs/multi-arm-plan.md scenario 3; probes artic/probe_drawer_open.py, probe_drawer_collab.py). The jaws
 # meet ~12.5 mm base-side of the tip site, so the tip aims 7.5 mm past the post, closes, and then relaxes its command
 # onto the pose the grasp left it in (otherwise it keeps fighting the fixed handle). Pulls move the grasp centre along
@@ -116,6 +129,7 @@ class SkillError(RuntimeError):
     tray_full, unreachable (no IK solution within IK_MAX_RESIDUAL_M), blocked (the arm stalled),
     arm_busy (a skill was started on an arm that is still running one), unknown_arm.
     Drawers: holding_handle (any move but pull / release while the arm grips a handle: release first).
+    place_on: invalid_target (onto the object in the gripper). weigh: too_close_to_weigh (nearer than WEIGH_MIN_R).
     """
 
     def __init__(self, message: str, code: str):
@@ -142,6 +156,7 @@ class Arm:
     grip_ctrl: int  # its gripper actuator
     site: int  # gripperframe site id
     bodies: set[int]  # base and everything below it (contact monitor, camera self-filter)
+    dofs: list[int] = field(default_factory=list)  # dof addresses of ARM_JOINTS (qvel / forces; differ from qadr)
     touch_ok: str | None = None  # the object this arm's current skill grasps or carries (not a contact to report)
     handle: str | None = None  # the drawer whose handle this arm grips (grip_handle .. release)
 
@@ -265,7 +280,8 @@ class TabletopSim:
             arms[key] = Arm(key, prefix, self.data.xpos[base].copy(), float(np.arctan2(rot[1, 0], rot[0, 0])),
                             [int(m.jnt_qposadr[jid]) for jid in joints[:5]], int(m.jnt_qposadr[joints[5]]),
                             slice(ctrl[0], ctrl[0] + 5), ctrl[5], m.site(prefix + "gripperframe").id,
-                            {i for i in range(m.nbody) if self._descends(i, base)})
+                            {i for i in range(m.nbody) if self._descends(i, base)},
+                            dofs=[int(m.jnt_dofadr[jid]) for jid in joints[:5]])
         if not arms:
             raise ValueError(f"scene {self.scene!r} has no SO-101 arm")
         return arms
@@ -326,6 +342,7 @@ class TabletopSim:
         """Layout: object → (x, y), (x, y, yaw) or (x, y, yaw, support_z): resting on a surface at support_z (a drawer
         floor, another item) instead of the table. Unlisted objects keep their model positions."""
         self._rng = random.Random(seed)
+        self._sensor_rng = np.random.default_rng(seed)  # weighing and wrist-camera noise; apart from failure injection
         self._pending_bounce = None
         self._packed, self._pending_coworker = [], None
         for job in self._jobs:
@@ -922,6 +939,53 @@ class TabletopSim:
     def place_in_tray(self, arm: str | None = None, tray: str | None = None) -> None:
         a = self._arm(arm)
         self._run_skill(a, "place_in_tray", self.place_in_tray_steps(a, tray))
+
+    # ------------------------------------------------- stacking and weighing
+
+    def place_on_steps(self, arm: Arm, name: str) -> Steps:
+        """Set the held object down on top of `name` (an item, or the top of a stack), aimed at where perception
+        sees it, carried over at the adaptive stacking hover."""
+        if not self.gripper_holding(arm):
+            raise SkillError("place_on needs an object in the gripper; pick one first", "not_holding")
+        target = self.perceived_state(name)
+        if np.linalg.norm(np.subtract(target.position, self.tip_position(arm))) < 0.03:
+            raise SkillError(f"{name} is the object in the gripper; place it on something else", "invalid_target")
+        x, y, z = target.position
+        top = z + self.half_height(name)
+        yield from self.place_steps(arm, x, y, support_z=top, hover_z=min(top + STACK_HOVER_ABOVE_M, MAX_HOVER_Z))
+
+    def place_on(self, name: str, arm: str | None = None) -> None:
+        a = self._arm(arm)
+        self._run_skill(a, "place_on", self.place_on_steps(a, name))
+
+    def _payload_kg(self, arm: Arm) -> float:
+        """Load in the gripper from the joint torques: (actuator force - bias force) of the shoulder lift, elbow and
+        wrist flex, projected on the tip's vertical Jacobian. Needs only the arm's own model, no force sensor."""
+        jac = np.zeros((3, self.model.nv))
+        mujoco.mj_jacSite(self.model, self.data, jac, None, arm.site)
+        dofs = arm.dofs[1:4]
+        jz = jac[2, dofs]
+        tau = self.data.actuator_force[arm.ctrl][1:4] - self.data.qfrc_bias[dofs]
+        return float(jz @ tau / (GRAVITY * (jz @ jz)))
+
+    def weigh_steps(self, arm: Arm) -> Steps:
+        """Hold still for a second and estimate the held load in grams (proprioception, plus seeded sensor noise)."""
+        if not self.gripper_holding(arm):
+            raise SkillError("weigh needs an object in the gripper; pick one first", "not_holding")
+        r = float(np.hypot(*arm.to_local(self.tip_position(arm))[:2]))
+        if r < WEIGH_MIN_R:
+            raise SkillError(f"too close to weigh: the load is {r:.2f} m from the arm's base; move it at least "
+                             f"{WEIGH_MIN_R} m out (move_to) and weigh again", "too_close_to_weigh")
+        yield from self._settle_steps(150)
+        reads = []
+        for i in range(50):  # average over the last quarter second
+            yield i
+            reads.append(self._payload_kg(arm))
+        return round(float(np.mean(reads)) * 1000 + float(self._sensor_rng.uniform(-WEIGH_NOISE_G, WEIGH_NOISE_G)), 1)
+
+    def weigh(self, arm: str | None = None) -> float:
+        a = self._arm(arm)
+        return self._run_skill(a, "weigh", self.weigh_steps(a))
 
     # ---------------------------------------------------------------- drawers
 
