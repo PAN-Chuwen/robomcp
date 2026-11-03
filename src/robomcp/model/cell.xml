@@ -1,0 +1,71 @@
+<mujoco model="robomcp cell">
+  <!-- Two SO-101 arms facing each other across a shared table (docs/multi-arm-plan.md, "The cell"): A at the origin
+       facing +x, B at (0.55, 0) facing -x. Each reaches a ring 0.12-0.35 m around its base; the rings overlap in a lens
+       around x 0.275. Items start in A's private region, the tote sits in B's, so packing needs a handover through the
+       lens. Lighting and item classes as in clutter.xml, so colour masks behave the same. -->
+  <compiler angle="radian" meshdir="assets" autolimits="true"/>
+  <!-- <attach> does not carry the child's <option> over: restate so101.xml's. -->
+  <option integrator="implicitfast" timestep="0.005" cone="elliptic" iterations="10" ls_iterations="20" impratio="10"/>
+
+  <statistic center="0.275 0 0.1" extent="0.6"/>
+
+  <visual>
+    <headlight diffuse="0.35 0.35 0.35" ambient="0.25 0.25 0.25" specular="0 0 0"/>
+    <global azimuth="240" elevation="-35" offwidth="1280" offheight="960"/>
+  </visual>
+
+  <asset>
+    <model name="arm" file="so101.xml"/>
+    <texture type="skybox" builtin="gradient" rgb1="0.85 0.87 0.9" rgb2="0.55 0.58 0.62" width="512" height="3072"/>
+    <texture type="2d" name="table" builtin="checker" mark="edge" rgb1="0.82 0.78 0.72" rgb2="0.78 0.74 0.68"
+      markrgb="0.7 0.66 0.6" width="300" height="300"/>
+    <material name="table" texture="table" texuniform="true" texrepeat="8 8"/>
+  </asset>
+
+  <default>
+    <default class="item">
+      <geom condim="4" friction="1.2 0.02 0.002" mass="0.02" solref="0.005 1" contype="2" conaffinity="3"/>
+    </default>
+    <default class="tote">
+      <geom type="box" contype="2" conaffinity="1" rgba="0.3 0.32 0.36 1"/>
+    </default>
+  </default>
+
+  <worldbody>
+    <light pos="0.275 0 1.5" dir="0 0 -1" directional="true" diffuse="0.45 0.45 0.45" specular="0 0 0"/>
+    <geom name="table" size="0 0 0.05" type="plane" material="table"/>
+
+    <!-- one top camera over the middle of the cell: covers both reach rings at z 0 and 0.12 -->
+    <camera name="top" pos="0.275 0 0.9" xyaxes="0 -1 0 1 0 0" fovy="60"/>
+
+    <frame pos="0 0 0">
+      <attach model="arm" body="base" prefix="a_"/>
+    </frame>
+    <frame pos="0.55 0 0" euler="0 0 3.14159265358979">
+      <attach model="arm" body="base" prefix="b_"/>
+    </frame>
+
+    <!-- items in A's private region (out of B's reach) -->
+    <body name="red_cube" pos="0.16 0.13 0.012">
+      <freejoint/>
+      <geom class="item" name="red_cube" type="box" size="0.012 0.012 0.012" rgba="0.85 0.15 0.15 1"/>
+    </body>
+    <body name="green_cube" pos="0.15 -0.14 0.012">
+      <freejoint/>
+      <geom class="item" name="green_cube" type="box" size="0.012 0.012 0.012" rgba="0.15 0.7 0.25 1"/>
+    </body>
+    <body name="blue_cube" pos="0.19 -0.20 0.012">
+      <freejoint/>
+      <geom class="item" name="blue_cube" type="box" size="0.012 0.012 0.012" rgba="0.15 0.3 0.85 1"/>
+    </body>
+
+    <!-- the walled 14 cm tote in B's private region (out of A's reach); named "tray" like every scene's container -->
+    <body name="tray" pos="0.44 0.18 0">
+      <geom class="tote" name="tray_floor" size="0.07 0.07 0.002" pos="0 0 0.002"/>
+      <geom class="tote" size="0.07 0.002 0.015" pos="0 0.068 0.017"/>
+      <geom class="tote" size="0.07 0.002 0.015" pos="0 -0.068 0.017"/>
+      <geom class="tote" size="0.002 0.07 0.015" pos="0.068 0 0.017"/>
+      <geom class="tote" size="0.002 0.07 0.015" pos="-0.068 0 0.017"/>
+    </body>
+  </worldbody>
+</mujoco>
