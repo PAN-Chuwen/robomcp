@@ -64,12 +64,25 @@ TRACKING_LIMIT_RAD = 0.02
 IK_MAX_RESIDUAL_M = 0.004
 
 
+
 @dataclass
 class ObjectState:
     name: str
     position: tuple[float, float, float]
-    in_tray: bool
+    in_tray: bool  # in a tray or tote (any of them, in scenes with several)
     lifted: bool
+    container: str | None = None  # which tray or tote; reported only in scenes with more than one
+
+
+@dataclass
+class Container:
+    """A tray or tote: a body with a floor geom named `<body>_floor` (and walls)."""
+
+    name: str
+    body: int
+    half: float  # inner half-width
+    floor_z: float  # top of the floor
+    wall_z: float  # top of the walls
 
 
 class SkillError(RuntimeError):
@@ -153,13 +166,12 @@ class TabletopSim:
         free = mujoco.mjtJoint.mjJNT_FREE
         self.objects = [self.model.body(i).name for i in range(self.model.nbody)
                         if self.model.body_jntnum[i] and self.model.jnt_type[self.model.body_jntadr[i]] == free]
-        # Tray (or tote): inner half-width, floor top and wall top, from its geoms.
-        tray = self.model.body(TRAY_NAME).id
-        geoms = np.flatnonzero(self.model.geom_bodyid == tray)
-        floor = self.model.geom("tray_floor").id
-        self.tray_half = float(self.model.geom_size[floor][0]) - 0.002
-        self.tray_floor_z = float(self.model.geom_pos[floor][2] + self.model.geom_size[floor][2])
-        self.tray_wall_z = float(max(self.model.geom_pos[g][2] + self.model.geom_size[g][2] for g in geoms))
+        # Trays / totes: inner half-width, floor top and wall top, from their geoms. The primary one ("tray", or the
+        # first) is what place_in_tray uses by default and what single-container scenes report as `tray`.
+        self.containers = self._find_containers()
+        primary = self.containers.get(TRAY_NAME) or next(iter(self.containers.values()))
+        self.tray_name = primary.name
+        self.tray_half, self.tray_floor_z, self.tray_wall_z = primary.half, primary.floor_z, primary.wall_z
         self.record = record
         self.frames: list[np.ndarray] = []
         # Live view: when ROBOMCP_LIVE_DIR is set, the latest frame is written there as frame.jpg for the web console.
@@ -231,6 +243,21 @@ class TabletopSim:
             raise ValueError(f"scene {self.scene!r} has no SO-101 arm")
         return arms
 
+    def _find_containers(self) -> dict[str, Container]:
+        m, found = self.model, {}
+        for b in range(m.nbody):
+            name = m.body(b).name
+            floor = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, f"{name}_floor") if name else -1
+            if floor < 0 or m.geom_bodyid[floor] != b:
+                continue
+            geoms = np.flatnonzero(m.geom_bodyid == b)
+            found[name] = Container(name, b, float(m.geom_size[floor][0]) - 0.002,
+                                    float(m.geom_pos[floor][2] + m.geom_size[floor][2]),
+                                    float(max(m.geom_pos[g][2] + m.geom_size[g][2] for g in geoms)))
+        if not found:
+            raise ValueError(f"scene {self.scene!r} has no tray (a body with a geom named <body>_floor)")
+        return found
+
     def _arm(self, arm: str | Arm | None = None) -> Arm:
         """None → the first arm (the only one in single-arm scenes)."""
         if isinstance(arm, Arm):
@@ -244,7 +271,8 @@ class TabletopSim:
     # ------------------------------------------------------------------ state
 
     def reset(self, layout: dict[str, tuple[float, ...]] | None = None, seed: int | None = None) -> None:
-        """Layout: object → (x, y) or (x, y, yaw); unlisted objects keep their model positions."""
+        """Layout: object → (x, y), (x, y, yaw) or (x, y, yaw, support_z): resting on a surface at support_z (a drawer
+        floor, another item) instead of the table. Unlisted objects keep their model positions."""
         self._rng = random.Random(seed)
         self._pending_bounce = None
         self._packed, self._pending_coworker = [], None
@@ -265,11 +293,12 @@ class TabletopSim:
             self.data.ctrl[arm.ctrl] = park
             self.data.ctrl[arm.grip_ctrl] = GRIPPER_OPEN
         for name, pose in (layout or {}).items():
-            x, y, yaw = (*pose, 0.0)[:3]
+            x, y, yaw, support = (*pose, 0.0, 0.0)[:4]
             adr = self.model.joint(self.model.body(name).jntadr[0]).qposadr[0]
-            self.data.qpos[adr : adr + 7] = [x, y, self.half_height(name), np.cos(yaw / 2), 0, 0, np.sin(yaw / 2)]
+            self.data.qpos[adr : adr + 7] = [x, y, support + self.half_height(name), np.cos(yaw / 2), 0, 0,
+                                              np.sin(yaw / 2)]
         for i, name in enumerate(self.setup.get("in_tray", [])):
-            tray = self.model.body(TRAY_NAME).pos
+            tray = self.model.body(self.tray_name).pos
             fx, fy = TRAY_SLOTS[i % len(TRAY_SLOTS)]
             adr = self.model.joint(self.model.body(name).jntadr[0]).qposadr[0]
             self.data.qpos[adr : adr + 7] = [tray[0] + fx * self.tray_half, tray[1] + fy * self.tray_half,
@@ -281,12 +310,17 @@ class TabletopSim:
         self._settle(100)
 
     def _state(self, name: str, p: np.ndarray) -> ObjectState:
-        tray = self.data.xpos[self.model.body(TRAY_NAME).id]
-        inside = abs(p[0] - tray[0]) < self.tray_half and abs(p[1] - tray[1]) < self.tray_half
         resting_z = self.half_height(name)
-        in_tray = bool(inside and p[2] < self.tray_floor_z + resting_z + 0.02)
+        container = None
+        for c in self.containers.values():
+            tray = self.data.xpos[c.body]
+            inside = abs(p[0] - tray[0]) < c.half and abs(p[1] - tray[1]) < c.half
+            if inside and p[2] < c.floor_z + resting_z + 0.02:
+                container = c.name
+                break
+        in_tray = container is not None
         x, y, z = (round(float(v), 4) for v in p)
-        return ObjectState(name, (x, y, z), in_tray, bool(p[2] > resting_z + 0.018 and not in_tray))
+        return ObjectState(name, (x, y, z), in_tray, bool(p[2] > resting_z + 0.018 and not in_tray), container)
 
     def _extent(self, name: str) -> tuple[float, float]:
         """Half-width (widest horizontal reach from the body origin) and half-height of an object, over all its
@@ -307,7 +341,11 @@ class TabletopSim:
 
     def pre_grasp_opening(self, name: str) -> float:
         """Gripper joint angle that opens the jaws to the object's widest horizontal extent plus a margin."""
-        width = 2 * self._extent(name)[0]
+        return self._opening(2 * self._extent(name)[0])
+
+    @staticmethod
+    def _opening(width: float) -> float:
+        """Gripper joint angle that opens the jaws to `width` (m) plus a margin."""
         q = GRIPPER_CLOSED + (width + GRASP_MARGIN_M - 0.004) / 0.096 * (GRIPPER_OPEN - GRIPPER_CLOSED)
         return float(np.clip(q, GRIPPER_RELEASE, GRIPPER_OPEN))
 
@@ -340,19 +378,28 @@ class TabletopSim:
 
     def _scene(self, states: list[ObjectState], holding: dict[str, str | bool | None]) -> dict:
         """Single-arm scenes: one `gripper` entry, as always. Multi-arm scenes: `grippers` by arm key and no
-        `gripper`, so nothing written for one arm silently reads arm "a" as the gripper."""
-        tray = self.data.xpos[self.model.body(TRAY_NAME).id]
+        `gripper`, so nothing written for one arm silently reads arm "a" as the gripper. Likewise one container is
+        `tray` (and each object's `distance_to_tray_m`); several are `trays` by name, and each object names its
+        `container`."""
         objects = [vars(s) for s in states]
-        # Derived relation computed in code: models misjudge distances when comparing raw coordinates.
-        for o in objects:
-            o["distance_to_tray_m"] = round(float(np.hypot(o["position"][0] - tray[0], o["position"][1] - tray[1])), 3)
         grippers = {k: {"position": tuple(round(float(v), 4) for v in self.tip_position(a)),
                         "opening": round(float(self.data.qpos[a.grip_qadr]), 3),
                         "holding": holding[k]} for k, a in self.arms.items()}
-        scene = {
-            "objects": objects,
-            "tray": {"position": tuple(round(float(v), 4) for v in tray), "size_m": round(2 * self.tray_half + 0.004, 3)},
-        }
+
+        def box(c: Container) -> dict:
+            return {"position": tuple(round(float(v), 4) for v in self.data.xpos[c.body]),
+                    "size_m": round(2 * c.half + 0.004, 3)}
+
+        if len(self.containers) == 1:
+            tray = self.data.xpos[self.containers[self.tray_name].body]
+            # Derived relation computed in code: models misjudge distances when comparing raw coordinates.
+            for o in objects:
+                del o["container"]
+                o["distance_to_tray_m"] = round(float(np.hypot(o["position"][0] - tray[0],
+                                                               o["position"][1] - tray[1])), 3)
+            scene = {"objects": objects, "tray": box(self.containers[self.tray_name])}
+        else:
+            scene = {"objects": objects, "trays": {n: box(c) for n, c in self.containers.items()}}
         if len(grippers) == 1:
             scene["gripper"] = next(iter(grippers.values()))
         else:
@@ -476,8 +523,7 @@ class TabletopSim:
         return list(self._jobs)
 
     def start(self, arm: str, skill: str, *args: Any, **kwargs: Any) -> Job:
-        """Start `skill` (pick, place, place_in_tray, move_to, set_gripper, go_home, look_pose) on `arm` at the
-        current step. Nothing moves until `advance`; jobs started before the same `advance` move together.
+        """Start `skill` (any of SKILLS: pick, place, place_in_tray, move_to, ...) on `arm` at the current step. Nothing moves until `advance`; jobs started before the same `advance` move together.
         One job per arm: starting another on a busy arm raises SkillError `arm_busy`."""
         a = self._arm(arm)
         make = getattr(self, f"{skill}_steps", None) if skill in SKILLS else None
@@ -654,8 +700,8 @@ class TabletopSim:
         yield from self._settle_steps(40)
 
     def move_to_steps(self, arm: Arm, x: float, y: float, z: float, duration: float = 1.0,
-                      retract: bool = True) -> Steps:
-        yield from self._move_joints_steps(arm, self.solve_ik([x, y, z], arm=arm), duration, retract)
+                      retract: bool = True, yaw: float | None = None) -> Steps:
+        yield from self._move_joints_steps(arm, self.solve_ik([x, y, z], yaw=yaw, arm=arm), duration, retract)
 
     def move_to(self, x: float, y: float, z: float, duration: float = 1.0, retract: bool = True,
                 arm: str | None = None) -> None:
@@ -707,12 +753,15 @@ class TabletopSim:
         a = self._arm(arm)
         return self._run_skill(a, "pick", self.pick_steps(a, name))
 
-    def place_steps(self, arm: Arm, x: float, y: float, support_z: float = 0.0) -> Steps:
+    def place_steps(self, arm: Arm, x: float, y: float, support_z: float = 0.0, hover_z: float | None = None) -> Steps:
+        """Carry the held object over (x, y) at `hover_z` (default: approach height over a table cube), set it down
+        on a surface at `support_z`, release, and rise back to the hover."""
         if not self.gripper_holding(arm):
             raise SkillError("place needs an object in the gripper; pick one first", "not_holding")
+        hover = 0.012 + APPROACH_HEIGHT if hover_z is None else hover_z
         held = self.held_object(arm)
         arm.touch_ok = held
-        yield from self.move_to_steps(arm, x, y, 0.012 + APPROACH_HEIGHT)
+        yield from self.move_to_steps(arm, x, y, hover)
         if not self.gripper_holding(arm):
             # Proprioception again: the jaw closed past the holding angle on the way, so the object slipped out.
             # Measuring the offset on it anyway aimed a placement 578 mm away (a soap flung across the table).
@@ -724,7 +773,7 @@ class TabletopSim:
             if np.hypot(*off) > 0.03:  # a held item is within ~3 cm of the tip; anything else is not in the grip
                 off = np.zeros(2)
             x, y = x - float(off[0]), y - float(off[1])
-            yield from self.move_to_steps(arm, x, y, 0.012 + APPROACH_HEIGHT, duration=0.4)
+            yield from self.move_to_steps(arm, x, y, hover, duration=0.4)
         release_z = support_z + (self.half_height(held) if held else 0.012) + RELEASE_GAP
         try:
             # touching down is the point: stay there
@@ -736,7 +785,7 @@ class TabletopSim:
                 raise
         # Open just enough to let go: a full swing of the moving jaw knocks over neighbouring cubes.
         yield from self.set_gripper_steps(arm, True, opening=GRIPPER_RELEASE)
-        yield from self.move_to_steps(arm, x, y, 0.012 + APPROACH_HEIGHT, duration=0.6)
+        yield from self.move_to_steps(arm, x, y, hover, duration=0.6)
         if held is None:
             return
         if self.slip and self._rng.random() < self.slip:
@@ -762,7 +811,7 @@ class TabletopSim:
 
     def _bounce_out_steps(self, name: str) -> Steps:
         """Silent failure: move the just-placed object off the tray; the caller is not told."""
-        tray = self.data.xpos[self.model.body(TRAY_NAME).id]
+        tray = self.data.xpos[self.model.body(self.tray_name).id]
         adr = self.model.joint(self.model.body(name).jntadr[0]).qposadr[0]
         others = [self.object_state(n).position for n in self.objects if n != name]
         # 7 cm past the tray centre: just outside the 8 cm tray, as before (old episodes replay the same); for a
@@ -779,29 +828,34 @@ class TabletopSim:
     def _bounce_out(self, name: str) -> None:
         self._drive(self._bounce_out_steps(name))
 
-    def place_in_tray_steps(self, arm: Arm) -> Steps:
-        """Place the held object in the free tray slot farthest from the cubes already there.
+    def place_in_tray_steps(self, arm: Arm, tray: str | None = None) -> Steps:
+        """Place the held object in the free slot of `tray` (default: the scene's tray) farthest from the items
+        already there.
 
         Cubes collide, so each needs its own spot; earlier cubes drift a few mm, hence "farthest".
         """
-        tray = self.data.xpos[self.model.body(TRAY_NAME).id]
+        c = self.containers.get(tray or self.tray_name)
+        if c is None:
+            raise SkillError(f"unknown tray {tray!r}, trays: {sorted(self.containers)}", "unknown_object")
+        pos = self.data.xpos[c.body]
         seen = self.observe()["objects"]
-        taken = [o["position"] for o in seen if o["in_tray"]]  # the held object is lifted, never in_tray
-        slots = [(float(tray[0] + fx * self.tray_half), float(tray[1] + fy * self.tray_half)) for fx, fy in TRAY_SLOTS]
+        # the held object is lifted, never in a tray
+        taken = [o["position"] for o in seen if o["in_tray"] and o.get("container", c.name) == c.name]
+        slots = [(float(pos[0] + fx * c.half), float(pos[1] + fy * c.half)) for fx, fy in TRAY_SLOTS]
         clearance = [min((np.hypot(x - p[0], y - p[1]) for p in taken), default=1.0) for x, y in slots]
         best = int(np.argmax(clearance))
         if clearance[best] < 0.03:
             raise SkillError("tray is full", "tray_full")
         held = self.held_object(arm)
-        yield from self.place_steps(arm, *slots[best], support_z=self.tray_floor_z)
+        yield from self.place_steps(arm, *slots[best], support_z=c.floor_z)
         if held and self.object_state(held).in_tray:
             self._packed.append(held)
             if self.coworker_after and len(self._packed) == self.coworker_after:
                 self._pending_coworker = self._packed[0]
 
-    def place_in_tray(self, arm: str | None = None) -> None:
+    def place_in_tray(self, arm: str | None = None, tray: str | None = None) -> None:
         a = self._arm(arm)
-        self._run_skill(a, "place_in_tray", self.place_in_tray_steps(a))
+        self._run_skill(a, "place_in_tray", self.place_in_tray_steps(a, tray))
 
     # ------------------------------------------------------------ pose track
 
