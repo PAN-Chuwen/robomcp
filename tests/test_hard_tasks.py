@@ -174,9 +174,10 @@ def test_place_on_builds_a_fourth_level_where_the_fixed_hover_knocks_it_down(wei
         weights.pick("cube_4", arm="a")
         if how == "place_on":
             weights.place_on("cube_3", arm="a")
-        else:  # as place does on the table: carried at 0.082, through the third level
+        else:  # carried at the old fixed 0.082 (place in the cell now carries clear of the stack): through level 3
             top = weights.perceived_state("cube_3").position
-            weights.place(top[0], top[1], support_z=top[2] + 0.012, arm="a")
+            weights._drive(weights.place_steps(weights.arms["a"], top[0], top[1], support_z=top[2] + 0.012,
+                                               hover_z=0.082))
         weights.look_pose(arm="a")
         weights._settle(200)
         levels[how] = [weights.object_state(n).position[2] for n in ("cube_1", "cube_2", "cube_3", "cube_4")]

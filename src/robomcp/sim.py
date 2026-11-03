@@ -67,6 +67,15 @@ TRACKING_LIMIT_RAD = 0.02
 # Largest IK position residual a skill accepts: the grasp succeeds within ~6 mm of the cube centre.
 IK_MAX_RESIDUAL_M = 0.004
 
+# Cell rules (multi-arm scenes only; single-arm scenes keep the old skills so their episode logs replay). The jaws
+# close along the base -> target line and the fixed jaw sits ~20 mm base-side of the tip site: with the tip on the
+# centre of a 34 mm block it cleared the block by 3 mm and stalled (Hanoi 34/28/22 with a centred grasp: 0 / 10). The
+# grasp point shifts along that line so both jaws clear the block by JAW_CLEAR_M (jaw gap = width + 16 mm); for the
+# 24 mm cube the shift is zero. Items are carried 2 cm over the tallest thing on the table (probe hard1/hanoi.py,
+# "low hover": 4 blocks 10 / 10), never lower than the old approach height, and as high as reachable at most.
+FIXED_JAW_M = 0.020
+JAW_CLEAR_M = 0.008
+CARRY_CLEAR_M = 0.02
 # Stacking (docs/multi-arm-plan.md): carry the object over a stack at min(stack top + 0.094, 0.138). The fixed
 # 0.082 hover failed level 4 in 10 / 10 (the carried cube swept the stack); adaptive: 2-5 cubes 10 / 10, lean <= 1.1 deg.
 # 0.138 is just under the highest top-down tip (0.142).
@@ -228,6 +237,7 @@ class TabletopSim:
         # first) is what place_in_tray uses by default and what single-container scenes report as `tray`.
         self.containers = self._find_containers()
         self.drawers = self._find_drawers()
+        self.cell_rules = len(self.arms) > 1  # shifted grasp and stack-aware carry hover (see FIXED_JAW_M)
         primary = self.containers.get(TRAY_NAME) or next(iter(self.containers.values()))
         self.tray_name = primary.name
         self.tray_half, self.tray_floor_z, self.tray_wall_z = primary.half, primary.floor_z, primary.wall_z
@@ -508,8 +518,9 @@ class TabletopSim:
 
     def truth(self) -> dict:
         """The true scene, same shape as observe(); holding names the object."""
-        return {**self._scene([self.object_state(n) for n in self.objects], {k: self.held_object(k) for k in self.arms}),
-                "reported_infeasible": self.reported_infeasible}
+        truth = {**self._scene([self.object_state(n) for n in self.objects], {k: self.held_object(k) for k in self.arms}),
+                 "reported_infeasible": self.reported_infeasible}
+        return truth
 
     def tip_position(self, arm: str | Arm | None = None) -> np.ndarray:
         return self.data.site_xpos[self._arm(arm).site].copy()
@@ -833,17 +844,60 @@ class TabletopSim:
 
     # ----------------------------------------------------------------- skills
 
+    def _hover_steps(self, arm: Arm, x: float, y: float, hovers: list[float]) -> Steps:
+        """Move over (x, y) at the first reachable hover height in `hovers` (highest first); returns it."""
+        for i, z in enumerate(hovers):
+            try:  # IK runs before the first step: an unreachable height has moved nothing
+                yield from self.move_to_steps(arm, x, y, z)
+                return z
+            except SkillError as e:
+                if e.code != "unreachable" or i == len(hovers) - 1:
+                    raise
+        raise AssertionError("no hover heights")
+
+    @staticmethod
+    def _hovers(high: float, low: float) -> list[float]:
+        """Candidate carry heights from `high` (at most MAX_HOVER_Z) down to `low`, 6 mm apart."""
+        top = min(high, MAX_HOVER_Z)
+        n = max(int((top - low) / 0.006), 0)
+        return [top - 0.006 * i for i in range(n + 1)]
+
+    def _clear_hover(self, carried: str | None, carried_half_h: float) -> float:
+        """Tip height that carries an object (half-height `carried_half_h`) CARRY_CLEAR_M over everything perception
+        sees on the table, other than the object itself and whatever a gripper holds."""
+        tips = [self.tip_position(a) for a in self.arms.values()]
+        tallest = 0.0
+        for n, p in self._detect().items():
+            if n == carried or any(np.linalg.norm(p - t) < 0.03 for t in tips):
+                continue
+            tallest = max(tallest, float(p[2]) + self.half_height(n))
+        return tallest + carried_half_h + CARRY_CLEAR_M
+
+    def _grasp_point(self, arm: Arm, name: str, x: float, y: float) -> tuple[float, float]:
+        """Tip target for a top-down grasp: shifted along the base -> object line so the fixed jaw clears the object
+        by JAW_CLEAR_M (no shift for the 24 mm cube)."""
+        off = FIXED_JAW_M - JAW_CLEAR_M - self._extent(name)[0]
+        if abs(off) < 0.0005:
+            return x, y
+        r = self._radial(arm, np.array([x, y, 0.0]))
+        return x + off * float(r[0]), y + off * float(r[1])
+
     def pick_steps(self, arm: Arm, name: str) -> Steps:
         state = self.perceived_state(name)
         if self.gripper_holding(arm):
             raise SkillError("gripper is already holding an object; place it first", "already_holding")
         x, y, z = state.position
         arm.touch_ok = name
+        hovers = [z + APPROACH_HEIGHT]
+        if self.cell_rules:
+            x, y = self._grasp_point(arm, name, x, y)
+            clear = self._clear_hover(name, self.half_height(name))
+            hovers = self._hovers(max(z + APPROACH_HEIGHT, clear), max(z + 0.04, clear))
         yield from self.set_gripper_steps(arm, True, opening=self.pre_grasp_opening(name))
-        yield from self.move_to_steps(arm, x, y, z + APPROACH_HEIGHT)
+        hover = yield from self._hover_steps(arm, x, y, hovers)
         yield from self.move_to_steps(arm, x, y, z + 0.002, duration=0.8)
         yield from self.set_gripper_steps(arm, False)
-        yield from self.move_to_steps(arm, x, y, z + APPROACH_HEIGHT, duration=0.8)
+        yield from self.move_to_steps(arm, x, y, hover, duration=0.8)
         if not self.gripper_holding(arm):
             raise SkillError(f"grasp missed: the gripper closed fully at {name}'s position, nothing is held",
                              "grasp_missed")
@@ -854,14 +908,23 @@ class TabletopSim:
         return self._run_skill(a, "pick", self.pick_steps(a, name))
 
     def place_steps(self, arm: Arm, x: float, y: float, support_z: float = 0.0, hover_z: float | None = None) -> Steps:
-        """Carry the held object over (x, y) at `hover_z` (default: approach height over a table cube), set it down
-        on a surface at `support_z`, release, and rise back to the hover."""
+        """Carry the held object over (x, y) at `hover_z` (default: approach height over a table cube; in the cell
+        also clear of the tallest thing around), set it down on a surface at `support_z`, release, and rise back."""
         if not self.gripper_holding(arm):
             raise SkillError("place needs an object in the gripper; pick one first", "not_holding")
-        hover = 0.012 + APPROACH_HEIGHT if hover_z is None else hover_z
+        hovers = [0.012 + APPROACH_HEIGHT if hover_z is None else hover_z]
+        if self.cell_rules and hover_z is None:
+            held = self.held_object(arm)
+            clear = self._clear_hover(held, self.half_height(held) if held else 0.012)
+            hovers = self._hovers(max(hovers[0], clear), max(0.07, clear))
+        yield from self._place_steps(arm, x, y, support_z, hovers)
+
+    def _place_steps(self, arm: Arm, x: float, y: float, support_z: float, hovers: list[float]) -> Steps:
+        if not self.gripper_holding(arm):
+            raise SkillError("place needs an object in the gripper; pick one first", "not_holding")
         held = self.held_object(arm)
         arm.touch_ok = held
-        yield from self.move_to_steps(arm, x, y, hover)
+        hover = yield from self._hover_steps(arm, x, y, hovers)
         if not self.gripper_holding(arm):
             # Proprioception again: the jaw closed past the holding angle on the way, so the object slipped out.
             # Measuring the offset on it anyway aimed a placement 578 mm away (a soap flung across the table).
@@ -883,8 +946,12 @@ class TabletopSim:
             # while lifted), so stalling on the way down means it touched down. Release there.
             if e.code != "blocked":
                 raise
-        # Open just enough to let go: a full swing of the moving jaw knocks over neighbouring cubes.
-        yield from self.set_gripper_steps(arm, True, opening=GRIPPER_RELEASE)
+        # Open just enough to let go: a full swing of the moving jaw knocks over neighbouring cubes. In the cell a block
+        # wider than the cube gets 8 mm more than its width (probe hard1/hlib.py place_blk).
+        release = GRIPPER_RELEASE
+        if self.cell_rules and held:
+            release = max(GRIPPER_RELEASE, self._opening(2 * self._extent(held)[0] - 0.008))
+        yield from self.set_gripper_steps(arm, True, opening=release)
         yield from self.move_to_steps(arm, x, y, hover, duration=0.6)
         if held is None:
             return
@@ -969,7 +1036,12 @@ class TabletopSim:
             raise SkillError(f"{name} is the object in the gripper; place it on something else", "invalid_target")
         x, y, z = target.position
         top = z + self.half_height(name)
-        yield from self.place_steps(arm, x, y, support_z=top, hover_z=min(top + STACK_HOVER_ABOVE_M, MAX_HOVER_Z))
+        hovers = [min(top + STACK_HOVER_ABOVE_M, MAX_HOVER_Z)]
+        if self.cell_rules:
+            held = self.held_object(arm)
+            clear = self._clear_hover(held, self.half_height(held) if held else 0.012)
+            hovers = self._hovers(max(hovers[0], clear), max(0.07, clear))
+        yield from self._place_steps(arm, x, y, top, hovers)
 
     def place_on(self, name: str, arm: str | None = None) -> None:
         a = self._arm(arm)
