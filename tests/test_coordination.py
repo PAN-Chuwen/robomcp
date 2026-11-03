@@ -16,6 +16,7 @@ from openai.types.chat.chat_completion_message_function_tool_call import (
 )
 
 from robomcp.agent import coordination as co
+from robomcp.agent import prompts
 from robomcp.agent.harness import Harness, harness_config
 from robomcp.agent.llm import Usage
 from robomcp.eval.tasks import TASKS
@@ -120,7 +121,7 @@ def test_the_cell_tools_are_known_to_every_coordination_check():
     # the handle is a real target: b cannot reach a's side of the table
     assert (co.check_action("b", "grip_handle", {"drawer": "drawer"}, scene) or "").startswith("b 够不到")
     for name in ("weigh", "grip_handle", "pull", "release", "rake"):
-        assert name in co.TOOL_LIST and name in co.CC_PLANNER and name in co.DAG_PLANNER
+        assert name in prompts.TOOL_LIST and name in prompts.CC_PLANNER and name in prompts.DAG_PLANNER
 
 
 def test_lens_is_one_arms_at_a_time():

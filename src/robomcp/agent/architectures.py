@@ -35,6 +35,8 @@ import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from robomcp.agent.prompts import CLOSED_LOOP_NOTE, CODE_PROMPT, COVER_PROMPT, DSH_NOTE, EXECUTOR_PROMPT, ORCHESTRATOR_NOTE, ORDER_PROMPT, PLANNER_B, PLANNER_PROMPT, POLICY_PROMPT, REFLECTOR_PROMPT, SUB_EXECUTOR_NOTE, VERIFIER_FACTS_PROMPT
+
 if TYPE_CHECKING:
     from robomcp.agent.harness import Harness, RunResult
 
@@ -88,14 +90,7 @@ class WorldState:
         return "，".join(parts)
 
 
-CLOSED_LOOP_NOTE = """
-harness 会在每个工具结果后面附上：[检测]（技能是否真的达到了效果，由代码判断）、[变化]（和你上次看到的相比什么变了）、
-[状态]（每个物体最后一次被看到是几步之前）。相信 [检测] 和 [变化]，不要只看 ok。"""
-
-
 async def solve_closed_loop(h: Harness, robot, tools, goal: str, scene: str, res: RunResult) -> None:
-    from robomcp.agent.harness import EXECUTOR_PROMPT
-
     world = WorldState()
     first = _scene_of(scene)
     if first:
@@ -144,26 +139,6 @@ async def solve_closed_loop(h: Harness, robot, tools, goal: str, scene: str, res
 
 # --------------------------------------------------------------------------------------------- hierarchical
 
-PLANNER_B = """你是装箱/桌面机械臂任务的规划者。根据任务和当前场景写出子任务，每个子任务都带完成后应满足的条件。
-只输出 JSON：
-{"infeasible": [{"item": "物体或要求", "reason": "为什么做不到"}],
- "subtasks": [{"goal": "一句话子任务，比如 把 red_cube 放进箱子",
-               "expect": {"in_tray": ["完成后必须在箱子里的物体"], "not_in_tray": ["完成后必须不在箱子里的物体"],
-                          "upright": ["必须一直立着、不能被碰倒的物体"]}}]}
-规则：expect 是累积的（写到这一步为止所有应满足的条件）；物体名用场景里的名字；
-场景是相机看到的：看不到的物体不一定不存在，可能被别的东西盖住或挡住。订单要的物体看不到时，如果场景里有东西可能盖住它
-（比如倒扣的杯子），先安排一个子任务把那个东西拿开再找；没有任何东西能藏住它、或者要求自相矛盾的，才放进 infeasible。
-订单说不能碰倒的东西写进 upright。不确定能不能做到的，先放进 subtasks 试。"""
-
-REFLECTOR_PROMPT = """你是机械臂任务的反思者。一个子任务没有达到预期条件。根据事实判断原因并选择下一步。
-只输出 JSON：{"cause": "perception|blocked|unreachable|grasp|moved_by_someone|wrong_plan|other",
-"action": "retry|replan|infeasible", "advice": "给执行者的一句话建议", "item": "做不到时是哪个物体"}
-retry：同一个子任务再做一次（带上 advice）；replan：剩下的计划要改；infeasible：这个物体确实做不到（比如反复抓不起来、够不到）。"""
-
-SUB_EXECUTOR_NOTE = """
-你只负责当前这个子任务，做完就停下，用一句话说明结果。不要做其他子任务。"""
-
-
 UPRIGHT_DROP_M = 0.01  # observed centre this much below where it was first seen: knocked over (a 7 cm box: 4 cm)
 
 
@@ -186,8 +161,6 @@ def _missing(expect: dict, scene: dict | None, first: dict | None = None) -> lis
 
 
 async def solve_hierarchical(h: Harness, robot, tools, goal: str, scene: str, res: RunResult) -> None:
-    from robomcp.agent.harness import EXECUTOR_PROMPT
-
     def plan(current: str, done: list[str]) -> dict:
         done_note = f"\n已经完成的子任务：{'；'.join(done)}" if done else ""
         msg = h.llm.chat([{"role": "system", "content": h._with_memory(PLANNER_B)},
@@ -273,13 +246,6 @@ async def solve_hierarchical(h: Harness, robot, tools, goal: str, scene: str, re
 
 # --------------------------------------------------------------------------------------------- orchestrator
 
-ORCHESTRATOR_NOTE = """
-除了机器人工具，你还有三个"思考工具"，它们不动机器人，但要花额外的模型调用：
-- consult_planner(question)：请规划者针对当前场景给出步骤或建议（任务复杂、或者失败后不知道怎么办时用）。
-- verify(condition)：请独立的校验者核对一个条件，比如"箱子里只有红色和绿色方块"。校验者会看最新场景、上报记录和失败码。
-- inspect_image(question)：把相机画面交给视觉模型回答一个问题（坐标解释不了的情况时用，比如物体是不是倒了、卡在箱壁上）。
-简单的订单直接做；多物品订单在宣布完成前至少 verify 一次；失败两次以上先想清楚原因再继续。"""
-
 THINK_TOOLS = [
     {"type": "function", "function": {"name": "consult_planner", "description": "Ask the planner for steps or advice.",
      "parameters": {"type": "object", "properties": {"question": {"type": "string"}}, "required": ["question"]}}},
@@ -289,13 +255,7 @@ THINK_TOOLS = [
      "parameters": {"type": "object", "properties": {"question": {"type": "string"}}, "required": ["question"]}}},
 ]
 
-VERIFIER_FACTS_PROMPT = """你是独立校验者。只根据给出的事实判断条件是否成立，不相信任何人的说法。
-只输出 JSON：{"passed": true/false, "reason": "一句话"}"""
-
-
 async def solve_orchestrator(h: Harness, robot, tools, goal: str, scene: str, res: RunResult) -> None:
-    from robomcp.agent.harness import EXECUTOR_PROMPT, PLANNER_PROMPT
-
     async def consult_planner(args: dict) -> str:
         res.think_calls += 1
         current = await h._call(robot, res, "get_scene", {})
@@ -338,19 +298,6 @@ async def solve_orchestrator(h: Harness, robot, tools, goal: str, scene: str, re
 
 
 # ------------------------------------------------------------------------------------------------------ code
-
-CODE_PROMPT = """你控制一台桌面机械臂（MuJoCo 仿真），坐标单位是米。写一段 Python 程序完成任务，harness 会执行它。
-可用的函数（都要 await，都返回 dict）：
-- await get_scene()：{"objects": [{"name", "position": [x, y, z], "in_tray", ...}], "tray": {...}, "gripper": {"holding": bool}}。
-  相机看不到的物体（被挡住、被盖住）不在 objects 里。
-- await pick(name) / await place_in_tray() / await place_at(x, y) / await go_home()：返回 {"ok", "error", "message", "scene"}；
-  ok=false 时 error 是失败码：grasp_missed、blocked（被别的东西挡住）、not_detected（相机没看到）、dropped、unreachable、
-  unknown_object、tray_full、gate_blocked。
-- await report_infeasible(reason)：任务或其中一部分做不到时上报原因。
-- log(text)：记一行说明，执行后你能看到。
-可以用 math、len、range、min、max、sorted 等基本内置函数；不能 import，不能读写文件。
-程序要自己检查返回值和场景（比如放完以后 get_scene 确认物体在箱子里），失败时根据失败码换办法，同一个动作不要重试超过两次。
-只输出一个 ```python 代码块，里面定义 async def main()。"""
 
 MAX_PROGRAMS = 3
 MAX_PROGRAM_CALLS = 40  # robot calls per program: a loop that never ends stops here
@@ -428,14 +375,6 @@ async def solve_code(h: Harness, robot, tools, goal: str, scene: str, res: RunRe
 
 # ------------------------------------------------------------------------------------------------------- dsh
 
-DSH_NOTE = """
-你在一个"目标"里工作：目标一直是 active，直到你调用 goal_update 把它标成 complete（做完了）或 blocked（做不到）。
-另外三个工具不动机器人：
-- todo_write(todos)：用一个完整列表替换你的待办，每项 {"content", "status": "pending|in_progress|completed"}。
-  多步订单先写待办，做完一项就整体更新一次。
-- delegate(task)：把一个独立的小任务交给一个新的子 agent。它没有你的上下文，只有任务描述和当前场景；返回它的结果。
-- goal_update(phase, message)：phase 是 complete 或 blocked；blocked 时 message 写清楚做不到什么、为什么。"""
-
 DSH_TOOLS = [
     {"type": "function", "function": {"name": "todo_write", "description": "Replace the whole todo list.",
      "parameters": {"type": "object", "properties": {"todos": {"type": "array", "items": {"type": "object", "properties": {
@@ -453,8 +392,6 @@ SHRUNK_CHARS = 200
 
 
 async def solve_dsh(h: Harness, robot, tools, goal: str, scene: str, res: RunResult) -> None:
-    from robomcp.agent.harness import EXECUTOR_PROMPT
-
     state = {"phase": "active", "rounds": 0, "todos": []}
 
     async def todo_write(args: dict) -> str:
@@ -510,20 +447,6 @@ async def solve_dsh(h: Harness, robot, tools, goal: str, scene: str, res: RunRes
 
 
 # ------------------------------------------------------------------------------------------------ world model
-
-ORDER_PROMPT = """把机械臂装箱订单解析成目标和约束。只输出 JSON：
-{"pack": ["必须装进箱子的物体名"], "keep_out": ["必须不在箱子里的物体名"], "upright": ["不能碰倒的物体名"]}
-物体名用场景里的名字（比如 red_cube）。订单要的东西如果场景里看不到，按场景里的命名方式写出它的名字（比如 蓝色方块 → blue_cube），
-照样放进 pack：它可能被盖住了。订单说"别的东西不要装"时，场景里其余物体都放进 keep_out。"""
-
-COVER_PROMPT = """订单要的物体 {item} 在相机画面里看不到。下面是相机看到的物体（名字、位置、是否在箱子里）。
-哪些物体可能盖住或挡住了它（比如倒扣的杯子、盒子）？按可能性从高到低排列，没有就给空列表。只输出 JSON：{{"covers": ["物体名"]}}
-{scene}"""
-
-POLICY_PROMPT = """你控制一台装箱机械臂的下一步。harness 维护世界模型并执行宏动作，每个宏的效果都由代码检查：
-- pack(x)：抓起 x 放进箱子；- clear(x)：把 x 挪到桌上的空地（给别的东西让路）；- unpack(x)：把 x 从箱子里拿出来放到桌上；
-- search(x)：拿开 x，看它下面有没有东西；- report(x)：上报 x 做不到（说明原因）；- done：目标和约束都满足了。
-只输出 JSON：{"action": "pack|clear|unpack|search|report|done", "object": "物体名", "reason": "一句话"}"""
 
 MAX_WM_ACTIONS = 16
 NEAR_M = 0.06  # objects this close to a blocked target are what the jaw ran into (a box behind an item stands 3.5 cm)
