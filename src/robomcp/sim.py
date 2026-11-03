@@ -53,7 +53,8 @@ TRAY_NAME = "tray"
 RELEASE_GAP = 0.003
 # Placement slots inside the tray, as fractions of its inner half-width (0.018 m in the 8 cm tray).
 TRAY_SLOTS = [(0.45, 0.45), (-0.45, -0.45), (0.45, -0.45), (-0.45, 0.45)]
-SCENES = {"tabletop": "scene.xml", "kitting": "kitting.xml", "clutter": "clutter.xml", "cell": "cell.xml"}
+SCENES = {"tabletop": "scene.xml", "kitting": "kitting.xml", "clutter": "clutter.xml", "cell": "cell.xml",
+          "cell_weights": "cell_weights.xml", "cell_rake": "cell_rake.xml", "cell_drawer": "cell_drawer.xml"}
 # Skills the lockstep scheduler can start (TabletopSim.start): each has a `<name>_steps` generator.
 SKILLS = {"pick", "place", "place_in_tray", "move_to", "set_gripper", "go_home", "look_pose",
           "grip_handle", "pull", "release", "place_on", "weigh", "rake"}

@@ -1,0 +1,80 @@
+"""Seeded layouts for the two-arm task scenes: pure functions of a `random.Random`, each returning a layout for
+`TabletopSim.reset` (object → (x, y, yaw) or (x, y, yaw, support_z)). The ranges come from the probes that showed
+the scripted policy works across them (docs/multi-arm-plan.md; tests/test_hard_tasks.py runs them per seed).
+
+    layout = scene_layout("cell_drawer", seed)   # None for scenes without one here
+"""
+
+from __future__ import annotations
+
+import math
+import random
+from collections.abc import Callable
+
+Layout = dict[str, tuple[float, ...]]
+
+# Weights: each arm's private region, on the side away from its own tote (tote_a at (0.11, -0.18), tote_b at
+# (0.44, 0.18)); 0.17-0.33 m from that arm's base, in its ring but closer than the 0.25 m weighing radius at the near
+# end, so weighing where it was picked does not always work.
+WEIGHT_CUBES = ("cube_1", "cube_2", "cube_3", "cube_4")
+A_ITEMS = ((0.12, 0.20), (0.12, 0.26))  # x range, y range
+B_ITEMS = ((0.35, 0.43), (-0.26, -0.12))
+ITEM_GAP_M = 0.06  # staging-spot spacing that left neighbours untouched (13 / 13, 0 mm)
+
+# Rake: the probe's range (scratchpad hard2/b_rake.py): 15 / 15 picked after raking at 0.37-0.42 m, 45-60 deg.
+RAKE_R = (0.37, 0.42)
+RAKE_BEARING_DEG = (45.0, 60.0)
+
+# Drawer (cell_drawer.xml): closed, the front wall's outer face is at y 0.03, the bottom's top at z 0.005. The probe
+# picked the cube at 3.5-5 cm behind the front wall (lateral offset 0). With the arm contact monitor: 3.5 cm deep, B's
+# moving jaw brushes A's forearm (A holds the handle 7 cm further out) at 12-45 N, once blocked, worse the further
+# toward A it sits; from 4 cm deep, 32 / 32 clean at lateral offsets -4..+10 mm.
+DRAWER_FRONT_Y = 0.03
+DRAWER_BOTTOM_Z = 0.005
+DRAWER_DEPTH = (0.04, 0.05)
+DRAWER_SIDEWAYS = (-0.004, 0.008)  # + is toward B
+# The red distractor: A's region, clear of the cabinet (x 0.218-0.342, y -0.08-0.025) and the tote.
+DRAWER_RED = ((0.12, 0.18), (-0.20, -0.10))
+
+
+def _spread(rng: random.Random, n: int, xr: tuple[float, float], yr: tuple[float, float],
+            taken: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    out: list[tuple[float, float]] = []
+    while len(out) < n:
+        p = (rng.uniform(*xr), rng.uniform(*yr))
+        if all(math.dist(p, q) > ITEM_GAP_M for q in [*taken, *out]):
+            out.append(p)
+    return out
+
+
+def weights_layout(rng: random.Random) -> Layout:
+    """Two cubes in each arm's region; which cube (heavy or light) starts where is shuffled."""
+    spots = _spread(rng, 2, *A_ITEMS, []) + _spread(rng, 2, *B_ITEMS, [])
+    names = list(WEIGHT_CUBES)
+    rng.shuffle(names)
+    return {n: (x, y, rng.uniform(-0.4, 0.4)) for n, (x, y) in zip(names, spots)}
+
+
+def rake_layout(rng: random.Random) -> Layout:
+    """The blue cube out of both arms' reach, where A can rake it in."""
+    r, th = rng.uniform(*RAKE_R), math.radians(rng.uniform(*RAKE_BEARING_DEG))
+    return {"blue_cube": (r * math.cos(th), r * math.sin(th), rng.uniform(-math.pi, math.pi))}
+
+
+def drawer_layout(rng: random.Random) -> Layout:
+    """The blue cube somewhere inside the closed drawer; the red one in A's region."""
+    depth = rng.uniform(*DRAWER_DEPTH)
+    (x0, x1), (y0, y1) = DRAWER_RED
+    return {"blue_cube": (0.28 + rng.uniform(*DRAWER_SIDEWAYS), DRAWER_FRONT_Y - depth,
+                          rng.uniform(-0.15, 0.15), DRAWER_BOTTOM_Z),
+            "red_cube": (rng.uniform(x0, x1), rng.uniform(y0, y1), rng.uniform(-math.pi, math.pi))}
+
+
+LAYOUTS: dict[str, Callable[[random.Random], Layout]] = {
+    "cell_weights": weights_layout, "cell_rake": rake_layout, "cell_drawer": drawer_layout}
+
+
+def scene_layout(scene: str, seed: int) -> Layout | None:
+    """The seeded layout for a scene registered here, or None."""
+    make = LAYOUTS.get(scene)
+    return make(random.Random(seed)) if make else None
