@@ -25,8 +25,9 @@ Active work only; direction and order in `docs/roadmap.md` (details: `scenarios-
 
 - [ ] Look-ahead in a simulator copy (Embodied Tree of Thoughts, arXiv 2512.08188): a `simulate(actions)` tool on a
       scratch MjData built from perceived state (not truth), K candidate plans, best one executed
-- [ ] Lessons across episodes (ReasoningBank, arXiv 2509.25140): distil failures into short lessons per agent
-      version; needs sequential seeds and a train / test split so the eval stays fair
+- [ ] Lessons experiment (ReasoningBank; code in `memory.py`): `robomcp-agent learn --mode verify --tasks clutter
+      --seeds 1-10 --perception <the clutter suite's mode>`, read the lessons, freeze `agent_config` as an agent version,
+      run it on clutter seeds 11-20 and compare paired with plain verify (hidden_plain: 0/10 so far)
 - [ ] `executor_model` experiment: strong planner, weak executor (flash-lite) on kitting-hard and clutter
 - [ ] dsh on DeepSeek's own model (V4.1-Flash, thinking mode): `llm.py` must send `thinking` and pass
       `reasoning_content` back with tool calls; our DeepSeek default `deepseek-chat` was scheduled for removal
