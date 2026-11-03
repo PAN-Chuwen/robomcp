@@ -25,7 +25,7 @@ import mujoco
 import numpy as np
 
 if TYPE_CHECKING:
-    from robomcp.sim import TabletopSim
+    from robomcp.sim.world import World
 
 CAMERA = "top"
 WIDTH, HEIGHT = 640, 480
@@ -53,7 +53,7 @@ class Detection:
 class Perception(Protocol):
     name: str
 
-    def detect(self, sim: TabletopSim) -> dict[str, np.ndarray]:
+    def detect(self, sim: World) -> dict[str, np.ndarray]:
         """Estimated position (x, y, z in metres, base frame) of each object the perception can see."""
         ...
 
@@ -67,7 +67,7 @@ class OraclePerception:
 
     name = "oracle"
 
-    def detect(self, sim: TabletopSim) -> dict[str, np.ndarray]:
+    def detect(self, sim: World) -> dict[str, np.ndarray]:
         return {n: sim.data.xpos[sim.model.body(n).id].copy() for n in sim.objects}
 
     def reset(self, seed: int | None) -> None:
@@ -97,7 +97,7 @@ class CameraPerception:
     def describe(self) -> dict:
         return {"mode": self.name, "depth_noise_m": self.depth_noise_m, "extrinsic": list(self.extrinsic)}
 
-    def _render(self, sim: TabletopSim) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    def _render(self, sim: World) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         if self._renderer is None:
             self._renderer = mujoco.Renderer(sim.model, HEIGHT, WIDTH)
         r = self._renderer
@@ -111,7 +111,7 @@ class CameraPerception:
         r.disable_segmentation_rendering()
         return rgb, depth, seg
 
-    def _believed_camera(self, sim: TabletopSim) -> tuple[np.ndarray, np.ndarray, float]:
+    def _believed_camera(self, sim: World) -> tuple[np.ndarray, np.ndarray, float]:
         cam = sim.model.camera(CAMERA).id
         pos = sim.data.cam_xpos[cam] + np.array(self.extrinsic[:3])
         a = np.radians(self.extrinsic[3])
@@ -120,7 +120,7 @@ class CameraPerception:
         f = (HEIGHT / 2) / np.tan(np.radians(sim.model.cam_fovy[cam]) / 2)
         return pos, rot, f
 
-    def _masks(self, sim: TabletopSim, rgb: np.ndarray, seg: np.ndarray) -> dict[str, np.ndarray]:
+    def _masks(self, sim: World, rgb: np.ndarray, seg: np.ndarray) -> dict[str, np.ndarray]:
         if self.mask == "seg":
             return {n: np.isin(seg, np.flatnonzero(sim.model.geom_bodyid == sim.model.body(n).id))
                     for n in sim.objects}
@@ -138,7 +138,7 @@ class CameraPerception:
         ok = saturated & (dist.min(axis=0) < COLOUR_MAX_HUE_DEG)
         return {n: ok & (nearest == i) for i, n in enumerate(sim.objects)}
 
-    def detect(self, sim: TabletopSim) -> dict[str, np.ndarray]:
+    def detect(self, sim: World) -> dict[str, np.ndarray]:
         rgb, depth, seg = self._render(sim)
         if self.depth_noise_m:
             depth = depth + self._rng.normal(0.0, self.depth_noise_m, depth.shape)
@@ -179,15 +179,15 @@ def _hue(rgb: np.ndarray) -> np.ndarray:
     return h * 60.0
 
 
-def _object_geom(sim: TabletopSim, name: str) -> int:
+def _object_geom(sim: World, name: str) -> int:
     return int(np.flatnonzero(sim.model.geom_bodyid == sim.model.body(name).id)[0])
 
 
-def _half_height(sim: TabletopSim, name: str) -> float:
+def _half_height(sim: World, name: str) -> float:
     return sim.half_height(name)
 
 
-def _top_area(sim: TabletopSim, name: str) -> float:
+def _top_area(sim: World, name: str) -> float:
     """Area the object shows the top camera when upright: a box's top face, a cylinder's or sphere's disc."""
     g = _object_geom(sim, name)
     size = sim.model.geom_size[g]
