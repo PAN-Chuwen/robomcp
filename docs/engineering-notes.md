@@ -834,6 +834,36 @@ sim worker 每个 episode 一个进程，环境通过 MCP 对外，外部 agent 
   - 交接：A 取红块 → 放到 (0.275, 0.05) → A 回 LOOK_Q → B 取 → 放进料箱，成功，无臂间接触；4120 步（20.6 s 仿真）墙钟 0.21 s。
   - 同时启动的两个 move_to：两臂在同样的 196 个 tick 里都在动，两次运行轨迹逐位相同。两臂都去 (0.275, 0, 0.03)：都 blocked，记录到 `a_gripper|b_gripper` 峰值 126 N。
 
+### 44. 更难的双臂任务：称重分拣、耙子够远处、一臂拉住抽屉另一臂取物（仿真层）
+
+- **我的问题**："okay go build the challenging tasks first"
+- **一开始的方案**：在第 41 条的多臂底座上，按探针测出来的参数把新技能写成步进生成器（`*_steps`），场景从 cell.xml 复制改出几个变体，任务检查读真值。和 server / harness 的多臂改造并行，所以这一轮只做仿真层：技能、场景、布局、任务、测试，MCP 接线等两个分支合并后再做。
+- **遇到的问题**：
+  - 一个场景只认一个叫 `tray` 的容器，称重任务要两个箱子；抽屉里的方块不在桌面上，`reset` 的布局只能把东西放在桌面高度。
+  - 抽屉模型里抽屉底板的 geom 叫 `drawer_floor`，按"`<body>_floor` 就是容器"的新规则被当成了一个箱子，开局方块就算"在箱子里"。改名 `drawer_bottom`。
+  - 抽屉探针只测了方块在抽屉正中（横向偏移 0）、离前板 3.5–5 cm 都能取出。加上臂间接触监测再跑：3.5 cm 深时 B 的活动夹爪会蹭到 A 的小臂（A 拉着把手在外面 7 cm），12–45 N，越偏向 A 越严重，偏 −8 mm 时一次 blocked；取物本身仍成功，探针没记这个。
+  - 称重分拣第一版让两臂同时把各自的方块放进自己的箱子：方块开局在离自家箱子远的那一侧，两臂同时横扫过工作台前方，在共享区夹爪撞夹爪（最大 36 N），一次方块掉落、一次 blocked。
+- **考虑过的方案**：
+  - 多容器：再加一个 `tray_b` 名字 vs 按 geom 名找容器（有 `<body>_floor` 的 body 都是容器）：选后者。只有一个容器时观测和以前逐字相同（`tray`、`distance_to_tray_m`）；多个时给 `trays`（按名字）和每个物体的 `container`，不给 `tray`，理由同第 41 条的 `grippers`：免得按单容器写的代码悄悄把第一个当成"那个箱子"。
+  - 场景复用：MJCF `<include>` vs 生成 XML：`<include>` 可以包含带 `<attach>` 的文件，多个 `<default>`/`<worldbody>` 段也能合并（只要用绝对路径加载，sim 本来就是）。抽出 `cell_base.xml` 后 cell.xml 编译出的模型 481 个数组逐个相等。
+  - 称重离底座太近：返回低置信度读数 vs 直接报错：选报错 `too_close_to_weigh`（< 0.25 m），错误码可以接 `recovery: guided` 的提示，评分也确定。
+  - 抽着把手时 agent 调别的动作：允许（会把抽屉拽歪）vs 拒绝：除 pull / release / set_gripper / grip_handle 外一律 `holding_handle`，在 `start` 和同步调用的入口检查，不动生成器本身。
+  - 耙头位置：每步重新测量（腕部相机）在代码里写成"真值 + 至多 2 mm 的有种子噪声"，注释里标明这是传感器模型，不是场景感知；探针里固定偏移的版本在夹爪扭转摩擦低时失败。
+  - 两臂同时动：只在各自私有区里并行（取、拉出去、称重），任何横扫工作台前方的动作一次只让一只臂做。
+- **最后的方案**：
+  - 仿真（`src/robomcp/sim.py`）：容器 `_find_containers`（:306），抽屉 `_find_drawers` / `drawer_state`（:321、:337），把手占用检查 `_check_handle`（:629），`place_in_tray(tray=)`（:931），`place_on`（:962，悬停 min(顶 + 0.094, 0.138)），`weigh`（:988，`_payload_kg` :978：执行器力减偏置力投影到指尖竖直雅可比），`grip_handle` / `pull` / `release`（:1014、:1040、:1061），`rake`（:1117，耙头偏移 `_rake_head_offset` :1102）。布局可带支撑高度 `(x, y, yaw, z)`，`place` 可给悬停高度，`move_to` 可给夹爪朝向。
+  - 场景：`cell_base.xml`（两臂、桌子、相机、光照、option、类）被 `cell.xml`、`cell_weights.xml`（两个 20 g、两个 100 g 外观相同的方块，tote_a 在 A 区、tote_b 在 B 区）、`cell_rake.xml`（蓝块在 A 的 45–60°、0.37–0.42 m，两臂都够不到；耙子放在 −30° 的架子上；箱子在 B 区）、`cell_drawer.xml`（弹簧抽屉 k 90 N/m 向 +y 开，蓝块在里面被柜顶挡住，红块干扰，箱子在 B 区）包含。
+  - 布局 `src/robomcp/layouts.py`（纯函数，按场景名 + 种子）；抽屉方块深度收紧到 4–5 cm、横向 −4…+8 mm。
+  - 任务（`src/robomcp/agent/tasks.py:123` 起）：`weights`（重的在 tote_a、轻的在 tote_b）、`rake`、`drawer`、`drawer_hidden`（箱子里只有蓝块且抽屉关着，开度 < 5 mm）。
+  - 测试 `tests/test_hard_tasks.py`。提交：6bcdd29（cell_base）、22335bc（多容器等）、5253454（抽屉技能）、5f165a4（place_on / weigh）、34a2b6c（rake）、979408d（场景 + 布局）、40bf6e5（任务）、35fdd9d（测试）、8256347（类型修正）、b24790b（CLAUDE.md）。
+- **数据**：
+  - 单臂场景逐位一致：tabletop / kitting（colour-depth）/ clutter（seg-depth）/ cell 共 36 次调用（含 slip、blocked、unreachable、not_holding），改动前后 qpos/qvel/ctrl/time 哈希、observe、truth、events 的总哈希相同。
+  - 称重分拣（种子 1–5）：5/5 成功，无臂间接触；读数重的 93.0–98.1 g、轻的 17.6–21.9 g（按 50 g 阈值全对）；仿真用时 38.9–60.5 s。不称重、各自装进自己的箱子：只有种子 1 碰巧对（两个重的正好在 A 侧），1/5。
+  - 耙子（种子 1–5）：两臂直接 pick 都是 `unreachable`；耙完方块在 0.284–0.286 m，A 取、放共享区、B 取、装箱 5/5，无臂间接触；耙子单次 23.7–25.9 s 仿真时间。耙子放回后离原位约 10.7 mm（仍在架上，z 0.044），连续用 3 次都成功。
+  - 抽屉：A 拉住、B 取、A 松手、B 装箱，5 个种子 × k 90 加 k 60 / 120 共 7/7（另外探针式扫描 15/15），拉开 7.2 cm，B 取物时 7.1 cm，无臂间接触；单臂（A 或 B）拉开、松手、再取：0/2（另扫 30/30 失败，`not_detected`，抽屉关上后方块又被柜顶挡住）；B 取之前 A 就松手：测试 1 个种子失败，扫描 15/15 失败；B 拉着、A 取：`blocked`，A 的腕部相机支架撞 B（扫 15/15，28–66 N），和探针结论一致。
+  - 码放：底下预放三层，`place_on` 放第四层 3/3 个位置立住；用固定 0.082 悬停的 `place` 3/3 把塔扫倒（与探针 10/10 一致）。
+  - `tests/` 65 → 95 通过（新增 30 个，本文件约 18 s，最慢单个 2.8 s：不称重分拣，5 个种子）。
+
 ## 面试可能问到的
 
 - **为什么不让 LLM 直接控制关节？** 见第 1 条。分层（System 2 规划 + System 1 执行）也是业界主流（Gemini Robotics-ER + VLA、π0.5、GR00T N1）。
