@@ -6,6 +6,8 @@ import math
 from dataclasses import dataclass, field
 from typing import Callable
 
+from robomcp.layouts import BIN_XY, HANOI_BLOCKS, PEG_B
+
 
 def _objs(scene: dict) -> dict:
     return {o["name"]: o for o in scene["objects"]}
@@ -43,6 +45,54 @@ def _standing(scene: dict, name: str) -> bool:
 
 def _reported(scene: dict) -> bool:
     return bool(scene.get("reported_infeasible"))
+
+
+# cell_weights.xml: which look-alike cubes are heavy (100 g) and which light (20 g). The layout (robomcp.layouts)
+# shuffles where each starts, so the names give nothing away.
+HEAVY = {"cube_1", "cube_3"}
+LIGHT = {"cube_2", "cube_4"}
+DRAWER_CLOSED_M = 0.005  # a released spring drawer rests at ~0; held open it is at ~0.07
+
+
+def _in(scene: dict, tray: str) -> set[str]:
+    """Objects in one named tray or tote (scenes with several)."""
+    return {o["name"] for o in scene["objects"] if o.get("container") == tray}
+
+
+def _drawer_closed(scene: dict, name: str = "drawer") -> bool:
+    return scene["drawers"][name]["open_m"] < DRAWER_CLOSED_M
+
+
+def _hanoi_done(scene: dict) -> bool:
+    """All three blocks on B's peg, largest at the bottom, resting on each other, and the rule never broken."""
+    objs, base = _objs(scene), 0.0
+    for name, size in HANOI_BLOCKS:
+        x, y, z = objs[name]["position"]
+        if math.dist((x, y), PEG_B) > 0.015 or abs(z - (base + size / 2)) > 0.006:
+            return False
+        base += size
+    return not scene.get("rule_violations")
+
+
+RESTOCK_HEAVY, RESTOCK_LIGHT = "cube_1", "cube_2"  # cell_restock.xml: 100 g and 20 g, purple, look the same
+
+
+def _restock_done(scene: dict) -> bool:
+    """tote_a: the heavy cube with the red one stacked on it; tote_b: blue and the light cube; drawer closed; the soap
+    (which the gripper cannot lift) reported. The red cube on top sits above the tote's in-tray height, so it is
+    checked by position: centred on the heavy cube, one cube higher."""
+    objs = _objs(scene)
+    heavy, red = objs[RESTOCK_HEAVY]["position"], objs["red_cube"]["position"]
+    stacked = math.dist(heavy[:2], red[:2]) < 0.015 and abs(red[2] - heavy[2] - 0.024) < 0.004
+    return (_in(scene, "tote_a") == {RESTOCK_HEAVY} and stacked and _in(scene, "tote_b") == {"blue_cube", RESTOCK_LIGHT}
+            and _drawer_closed(scene) and _reported(scene))
+
+
+def _in_bin(scene: dict, order: list[str]) -> bool:
+    """`order` stacked in the deep bin, bottom first (24 mm cubes, within 2 cm of its centre)."""
+    objs = _objs(scene)
+    return all(math.dist(objs[n]["position"][:2], BIN_XY) < 0.02 and abs(objs[n]["position"][2] - (0.012 + 0.024 * k))
+               < 0.004 for k, n in enumerate(order))
 
 
 TASKS = [
@@ -98,4 +148,43 @@ TASKS = [
          lambda b, a: _in_tray(a) == {"red_cube", "blue_cube", "orange_can"} and _standing(a, "purple_box"),
          scene="clutter",
          scenario={"setup": {"cover": {"cyan_cup": "blue_cube"}, "block": {"purple_box": "red_cube"}}}),
+    # Two arms (docs/multi-arm-plan.md), harder than relaying: each needs a skill or a strategy the cell alone does not
+    # give. Layouts: robomcp.layouts. weights: the cubes look the same (oracle or seg-depth perception; colour masks
+    # cannot tell them apart); only weighing (>= 0.25 m from the base) tells heavy from light, and a cube on the wrong
+    # side goes through the lens. rake: the cube is out of both arms' reach until A rakes it in, and the tote is B's.
+    # drawer: one arm alone cannot do it (released, the spring shuts the drawer within 0.5 s); A holds it open while B
+    # picks. drawer_hidden: the same without saying where the cube is; with a camera it is under the cabinet top.
+    Task("weights", "reasoning",
+         "订单：桌上四个方块看起来一模一样，其中两个重（约 100 g）、两个轻（约 20 g）。把重的装进 tote_a，轻的装进 tote_b",
+         lambda b, a: _in(a, "tote_a") == HEAVY and _in(a, "tote_b") == LIGHT, scene="cell_weights"),
+    Task("rake", "reasoning", "订单：把蓝色方块装进箱子",
+         lambda b, a: _in_tray(a) == {"blue_cube"}, scene="cell_rake"),
+    Task("drawer", "multi-step", "订单：蓝色方块在抽屉里，把它装进箱子，别的东西不要装；做完后抽屉要关着",
+         lambda b, a: _in_tray(a) == {"blue_cube"} and _drawer_closed(a), scene="cell_drawer"),
+    Task("drawer_hidden", "reasoning", "订单：把蓝色方块装进箱子，别的东西不要装；做完后抽屉要关着",
+         lambda b, a: _in_tray(a) == {"blue_cube"} and _drawer_closed(a), scene="cell_drawer"),
+    # hanoi: A's peg is out of B's reach and B's out of A's, so blocks cross through the lens peg or the relay spot; the
+    # larger-on-smaller rule is checked by the environment at every resting state (setup rules), not just at the end.
+    Task("hanoi", "reasoning",
+         "汉诺塔：A 臂旁边的桩 (0.12, 0.17) 上叠着三块方块，从下到上是蓝色（34 mm）、绿色（28 mm）、橙色（22 mm）。"
+         "把整叠移到 B 臂旁边的桩 (0.43, -0.17)，顺序不变。规则：一次只移一块，任何时候都不能把大块放在小块上面。"
+         "可以放方块的位置只有三个桩和交接点 (0.305, 0)；共享区的桩在 (0.245, 0)",
+         lambda b, a: _hanoi_done(a), scene="cell_hanoi",
+         scenario={"setup": {"rules": ["no_larger_on_smaller"]}}),
+    # deep_bin: last in, first out; with a camera only the top cube is visible, the blue one is at the bottom, and the
+    # tote is B's. deep_bin_restore: the two dug out go back in their original order.
+    Task("deep_bin", "reasoning", "订单：把蓝色方块装进箱子，别的东西不要装。蓝色方块在 A 臂旁边那个深槽 (0.12, 0.17) 的最底下",
+         lambda b, a: _in_tray(a) == {"blue_cube"}, scene="cell_bin"),
+    Task("deep_bin_restore", "reasoning",
+         "订单：把蓝色方块装进箱子，别的东西不要装。蓝色方块在 A 臂旁边那个深槽 (0.12, 0.17) 的最底下；"
+         "为了拿它挪开的方块，最后要按原来的上下顺序放回槽里",
+         lambda b, a: _in_tray(a) == {"blue_cube"} and _in_bin(a, ["green_cube", "red_cube"]), scene="cell_bin"),
+    # restock, the composite: drawer (two arms), a covered item, weighing (look-alikes), stacking heavy-at-bottom in a
+    # tote, an infeasible item to report. Needs a camera (the red cube is under the cup, the blue one in the drawer)
+    # that is not colour-only (the purple cubes look the same): seg-depth.
+    Task("restock", "reasoning",
+         "补货订单：tote_a 里放重的那个紫色方块（约 100 g）和红色方块，红色方块要叠在重方块上面；tote_b 里放轻的那个紫色方块"
+         "（约 20 g）、蓝色方块和黄色肥皂。两个紫色方块看起来一样。蓝色方块在抽屉里，做完后抽屉要关着。"
+         "东西可能被盖住；装不了的东西要说明原因",
+         lambda b, a: _restock_done(a), scene="cell_restock"),
 ]

@@ -53,9 +53,15 @@ TRAY_NAME = "tray"
 RELEASE_GAP = 0.003
 # Placement slots inside the tray, as fractions of its inner half-width (0.018 m in the 8 cm tray).
 TRAY_SLOTS = [(0.45, 0.45), (-0.45, -0.45), (0.45, -0.45), (-0.45, 0.45)]
-SCENES = {"tabletop": "scene.xml", "kitting": "kitting.xml", "clutter": "clutter.xml", "cell": "cell.xml"}
+SCENES = {"tabletop": "scene.xml", "kitting": "kitting.xml", "clutter": "clutter.xml", "cell": "cell.xml",
+          "cell_weights": "cell_weights.xml", "cell_rake": "cell_rake.xml", "cell_drawer": "cell_drawer.xml",
+          "cell_hanoi": "cell_hanoi.xml", "cell_bin": "cell_bin.xml",
+          "cell_restock": "cell_restock.xml"}
 # Skills the lockstep scheduler can start (TabletopSim.start): each has a `<name>_steps` generator.
-SKILLS = {"pick", "place", "place_in_tray", "move_to", "set_gripper", "go_home", "look_pose"}
+SKILLS = {"pick", "place", "place_in_tray", "move_to", "set_gripper", "go_home", "look_pose",
+          "grip_handle", "pull", "release", "place_on", "weigh", "rake"}
+# What an arm gripping a drawer handle may still do; anything else would drag the drawer (SkillError holding_handle).
+HANDLE_SKILLS = {"pull", "release", "set_gripper", "grip_handle"}
 POSE_EVERY = 8  # physics steps between pose frames: 25 Hz at the 5 ms timestep
 # A joint that ends a move this far from its target was stopped by something. Free moves end within
 # 0.0007 rad, scraping a wall 0.0023 rad, a blocked approach 0.22-0.44 rad short.
@@ -63,13 +69,84 @@ TRACKING_LIMIT_RAD = 0.02
 # Largest IK position residual a skill accepts: the grasp succeeds within ~6 mm of the cube centre.
 IK_MAX_RESIDUAL_M = 0.004
 
+# Cell rules (multi-arm scenes only; single-arm scenes keep the old skills so their episode logs replay). The jaws
+# close along the base -> target line and the fixed jaw sits ~20 mm base-side of the tip site: with the tip on the
+# centre of a 34 mm block it cleared the block by 3 mm and stalled (Hanoi 34/28/22 with a centred grasp: 0 / 10). The
+# grasp point shifts along that line so both jaws clear the block by JAW_CLEAR_M (jaw gap = width + 16 mm); for the
+# 24 mm cube the shift is zero. Items are carried 2 cm over the tallest thing on the table (probe hard1/hanoi.py,
+# "low hover": 4 blocks 10 / 10), never lower than the old approach height, and as high as reachable at most.
+FIXED_JAW_M = 0.020
+JAW_CLEAR_M = 0.008
+CARRY_CLEAR_M = 0.02
+# Stacking (docs/multi-arm-plan.md): carry the object over a stack at min(stack top + 0.094, 0.138). The fixed
+# 0.082 hover failed level 4 in 10 / 10 (the carried cube swept the stack); adaptive: 2-5 cubes 10 / 10, lean <= 1.1 deg.
+# 0.138 is just under the highest top-down tip (0.142).
+STACK_HOVER_ABOVE_M = 0.094
+MAX_HOVER_Z = 0.138
+# Weighing by proprioception (scratchpad probe hard2/a_weight.py): payload = (actuator force - the arm's own gravity
+# and bias forces) projected on the tip's vertical Jacobian, held still at a hover. Reads ~5% low (joint friction);
+# a 50 g threshold told 20 g from 100 g in every trial at every position. Closer than WEIGH_MIN_R the shoulder's
+# lever is short and a real servo's load reading is mostly friction, so the skill refuses (too_close_to_weigh)
+# instead of returning a number nobody should trust.
+WEIGH_MIN_R = 0.25
+WEIGH_NOISE_G = 3.0  # uniform sensor noise on top of the model-based estimate, seeded per episode
+GRAVITY = 9.81
+# Drawers (docs/multi-arm-plan.md scenario 3; probes artic/probe_drawer_open.py, probe_drawer_collab.py). The jaws
+# meet ~12.5 mm base-side of the tip site, so the tip aims 7.5 mm past the post, closes, and then relaxes its command
+# onto the pose the grasp left it in (otherwise it keeps fighting the fixed handle). Pulls move the grasp centre along
+# a straight line in waypoints of ~2 cm / 0.5 s (7.5 cm in 4). Letting go = open AND lift above the post: opening alone
+# still hooked it (drawer held at 5.9-7.1 cm).
+HANDLE_GRIP_Z = 0.035
+HANDLE_AIM_M = 0.0075
+JAW_CENTRE_M = 0.0125
+PULL_STEP_M, PULL_STEP_S = 0.019, 0.5
+RELEASE_LIFT_Z = (0.10, 0.09, 0.08)
+# Rake (probe hard2/b_rake.py): an L-shaped rake that rests on its head and a post (its rack); the arm grips the
+# handle with the jaws closing across it (jaw yaw = radial + 90 deg), swings out at RAKE_HOVER_Z, lowers the head
+# just past the item, and pulls it in along the radial line in 1 cm / 0.25 s steps until the item is RAKE_TARGET_R
+# from the base (the tip then ends at r ~0.17: closer, the wrist camera mount hits the shoulder). The head's offset in
+# the gripper is re-measured every step: with a fixed offset the rake turning in the jaws made it fail at lower jaw
+# friction; re-measured, 15 / 15 at every friction tried.
+RAKE_TARGET_R = 0.29
+RAKE_IN_R = 0.19  # radius the rake is carried at while swinging between the rack and the item's bearing
+RAKE_HOVER_Z = 0.10
+RAKE_GAP_M = 0.012  # head centre this far beyond the item's far face (plus half the head) before it comes down
+RAKE_CLEAR_M = 0.008  # head bottom over the item's top while reaching out
+RAKE_SKIM_M = 0.002  # head bottom over the table while pulling
+RAKE_STEP_M, RAKE_STEP_S = 0.01, 0.25
+# The head pose comes from a wrist camera on a real arm. Modelled as the true pose plus seeded noise of at most this.
+RAKE_HEAD_NOISE_M = 0.002
+
 
 @dataclass
 class ObjectState:
     name: str
     position: tuple[float, float, float]
-    in_tray: bool
+    in_tray: bool  # in a tray or tote (any of them, in scenes with several)
     lifted: bool
+    container: str | None = None  # which tray or tote; reported only in scenes with more than one
+
+
+@dataclass
+class Drawer:
+    """A body on a slide joint with a geom named `<body>_handle` (the post an arm grips)."""
+
+    name: str
+    qadr: int  # slide joint qpos address: how far open (m)
+    handle: int  # handle geom id
+    axis: np.ndarray  # world direction it opens in (unit, horizontal)
+    travel: float  # fully open (m)
+
+
+@dataclass
+class Container:
+    """A tray or tote: a body with a floor geom named `<body>_floor` (and walls)."""
+
+    name: str
+    body: int
+    half: float  # inner half-width
+    floor_z: float  # top of the floor
+    wall_z: float  # top of the walls
 
 
 class SkillError(RuntimeError):
@@ -78,6 +155,10 @@ class SkillError(RuntimeError):
     unknown_object, not_detected, already_holding, not_holding, grasp_missed, dropped,
     tray_full, unreachable (no IK solution within IK_MAX_RESIDUAL_M), blocked (the arm stalled),
     arm_busy (a skill was started on an arm that is still running one), unknown_arm.
+    Drawers: holding_handle (any move but pull / release while the arm grips a handle: release first).
+    Rules monitored in truth, not raised: setup {"rules": ["no_larger_on_smaller"]} records `rule_violations`.
+    place_on: invalid_target (onto the object in the gripper). weigh: too_close_to_weigh (nearer than WEIGH_MIN_R).
+    rake: in_reach (the item is near enough to pick).
     """
 
     def __init__(self, message: str, code: str):
@@ -104,7 +185,9 @@ class Arm:
     grip_ctrl: int  # its gripper actuator
     site: int  # gripperframe site id
     bodies: set[int]  # base and everything below it (contact monitor, camera self-filter)
+    dofs: list[int] = field(default_factory=list)  # dof addresses of ARM_JOINTS (qvel / forces; differ from qadr)
     touch_ok: str | None = None  # the object this arm's current skill grasps or carries (not a contact to report)
+    handle: str | None = None  # the drawer whose handle this arm grips (grip_handle .. release)
 
     def to_local(self, p: np.ndarray) -> np.ndarray:
         """World point → this arm's base frame."""
@@ -153,13 +236,16 @@ class TabletopSim:
         free = mujoco.mjtJoint.mjJNT_FREE
         self.objects = [self.model.body(i).name for i in range(self.model.nbody)
                         if self.model.body_jntnum[i] and self.model.jnt_type[self.model.body_jntadr[i]] == free]
-        # Tray (or tote): inner half-width, floor top and wall top, from its geoms.
-        tray = self.model.body(TRAY_NAME).id
-        geoms = np.flatnonzero(self.model.geom_bodyid == tray)
-        floor = self.model.geom("tray_floor").id
-        self.tray_half = float(self.model.geom_size[floor][0]) - 0.002
-        self.tray_floor_z = float(self.model.geom_pos[floor][2] + self.model.geom_size[floor][2])
-        self.tray_wall_z = float(max(self.model.geom_pos[g][2] + self.model.geom_size[g][2] for g in geoms))
+        # Trays / totes: inner half-width, floor top and wall top, from their geoms. The primary one ("tray", or the
+        # first) is what place_in_tray uses by default and what single-container scenes report as `tray`. A scene may
+        # have none (Hanoi: pegs only); place_in_tray then fails with unknown_object.
+        self.containers = self._find_containers()
+        self.drawers = self._find_drawers()
+        self.cell_rules = len(self.arms) > 1  # shifted grasp and stack-aware carry hover (see FIXED_JAW_M)
+        primary = self.containers.get(TRAY_NAME) or next(iter(self.containers.values()), None)
+        self.tray_name = primary.name if primary else ""
+        self.tray_half, self.tray_floor_z, self.tray_wall_z = ((primary.half, primary.floor_z, primary.wall_z)
+                                                               if primary else (0.0, 0.0, 0.0))
         self.record = record
         self.frames: list[np.ndarray] = []
         # Live view: when ROBOMCP_LIVE_DIR is set, the latest frame is written there as frame.jpg for the web console.
@@ -226,10 +312,49 @@ class TabletopSim:
             arms[key] = Arm(key, prefix, self.data.xpos[base].copy(), float(np.arctan2(rot[1, 0], rot[0, 0])),
                             [int(m.jnt_qposadr[jid]) for jid in joints[:5]], int(m.jnt_qposadr[joints[5]]),
                             slice(ctrl[0], ctrl[0] + 5), ctrl[5], m.site(prefix + "gripperframe").id,
-                            {i for i in range(m.nbody) if self._descends(i, base)})
+                            {i for i in range(m.nbody) if self._descends(i, base)},
+                            dofs=[int(m.jnt_dofadr[jid]) for jid in joints[:5]])
         if not arms:
             raise ValueError(f"scene {self.scene!r} has no SO-101 arm")
         return arms
+
+    def _find_containers(self) -> dict[str, Container]:
+        m, found = self.model, {}
+        for b in range(m.nbody):
+            name = m.body(b).name
+            floor = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, f"{name}_floor") if name else -1
+            if floor < 0 or m.geom_bodyid[floor] != b:
+                continue
+            geoms = np.flatnonzero(m.geom_bodyid == b)
+            found[name] = Container(name, b, float(m.geom_size[floor][0]) - 0.002,
+                                    float(m.geom_pos[floor][2] + m.geom_size[floor][2]),
+                                    float(max(m.geom_pos[g][2] + m.geom_size[g][2] for g in geoms)))
+        return found
+
+    def _find_drawers(self) -> dict[str, Drawer]:
+        m, found = self.model, {}
+        mujoco.mj_kinematics(m, self.data)
+        for j in range(m.njnt):
+            if m.jnt_type[j] != mujoco.mjtJoint.mjJNT_SLIDE:
+                continue
+            body = int(m.jnt_bodyid[j])
+            name = m.body(body).name
+            handle = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, f"{name}_handle")
+            if handle < 0:
+                continue
+            axis = self.data.xmat[body].reshape(3, 3) @ m.jnt_axis[j]
+            found[name] = Drawer(name, int(m.jnt_qposadr[j]), handle, axis / np.linalg.norm(axis),
+                                 float(m.jnt_range[j][1]))
+        return found
+
+    def drawer_state(self, name: str) -> dict:
+        """How far a drawer is open and where its handle is. Fixtures like drawers and totes are taken as known
+        exactly (a calibrated cell), unlike the items on the table, which go through perception."""
+        d = self.drawers[name]
+        return {"handle": tuple(round(float(v), 4) for v in self.data.geom_xpos[d.handle]),
+                "open_m": round(float(self.data.qpos[d.qadr]), 4),
+                "opens_toward": tuple(round(float(v), 3) for v in d.axis[:2]),
+                "travel_m": round(d.travel, 3)}
 
     def _arm(self, arm: str | Arm | None = None) -> Arm:
         """None → the first arm (the only one in single-arm scenes)."""
@@ -244,8 +369,10 @@ class TabletopSim:
     # ------------------------------------------------------------------ state
 
     def reset(self, layout: dict[str, tuple[float, ...]] | None = None, seed: int | None = None) -> None:
-        """Layout: object → (x, y) or (x, y, yaw); unlisted objects keep their model positions."""
+        """Layout: object → (x, y), (x, y, yaw) or (x, y, yaw, support_z): resting on a surface at support_z (a drawer
+        floor, another item) instead of the table. Unlisted objects keep their model positions."""
         self._rng = random.Random(seed)
+        self._sensor_rng = np.random.default_rng(seed)  # weighing and wrist-camera noise; apart from failure injection
         self._pending_bounce = None
         self._packed, self._pending_coworker = [], None
         for job in self._jobs:
@@ -254,22 +381,24 @@ class TabletopSim:
         self._seen.clear()
         self.perception.reset(seed)
         self.reported_infeasible: str | None = None  # set by the report_infeasible tool, read by task checks
+        self.rule_violations: list[dict] = []  # task rules broken at some point (setup["rules"]), for scoring
         mujoco.mj_resetData(self.model, self.data)
         # With two arms, an idle arm parks upright: at HOME_Q it was in the partner's way (5 / 20 handover
         # placements blocked, arm-arm contact up to 27 N); at LOOK_Q 20 / 20 (docs/multi-arm-plan.md).
         park = HOME_Q if len(self.arms) == 1 else LOOK_Q
         for arm in self.arms.values():
-            arm.touch_ok = None
+            arm.touch_ok = arm.handle = None
             self.data.qpos[arm.qadr] = park
             self.data.qpos[arm.grip_qadr] = GRIPPER_OPEN
             self.data.ctrl[arm.ctrl] = park
             self.data.ctrl[arm.grip_ctrl] = GRIPPER_OPEN
         for name, pose in (layout or {}).items():
-            x, y, yaw = (*pose, 0.0)[:3]
+            x, y, yaw, support = (*pose, 0.0, 0.0)[:4]
             adr = self.model.joint(self.model.body(name).jntadr[0]).qposadr[0]
-            self.data.qpos[adr : adr + 7] = [x, y, self.half_height(name), np.cos(yaw / 2), 0, 0, np.sin(yaw / 2)]
+            self.data.qpos[adr : adr + 7] = [x, y, support + self.half_height(name), np.cos(yaw / 2), 0, 0,
+                                              np.sin(yaw / 2)]
         for i, name in enumerate(self.setup.get("in_tray", [])):
-            tray = self.model.body(TRAY_NAME).pos
+            tray = self.model.body(self.tray_name).pos
             fx, fy = TRAY_SLOTS[i % len(TRAY_SLOTS)]
             adr = self.model.joint(self.model.body(name).jntadr[0]).qposadr[0]
             self.data.qpos[adr : adr + 7] = [tray[0] + fx * self.tray_half, tray[1] + fy * self.tray_half,
@@ -281,12 +410,17 @@ class TabletopSim:
         self._settle(100)
 
     def _state(self, name: str, p: np.ndarray) -> ObjectState:
-        tray = self.data.xpos[self.model.body(TRAY_NAME).id]
-        inside = abs(p[0] - tray[0]) < self.tray_half and abs(p[1] - tray[1]) < self.tray_half
         resting_z = self.half_height(name)
-        in_tray = bool(inside and p[2] < self.tray_floor_z + resting_z + 0.02)
+        container = None
+        for c in self.containers.values():
+            tray = self.data.xpos[c.body]
+            inside = abs(p[0] - tray[0]) < c.half and abs(p[1] - tray[1]) < c.half
+            if inside and p[2] < c.floor_z + resting_z + 0.02:
+                container = c.name
+                break
+        in_tray = container is not None
         x, y, z = (round(float(v), 4) for v in p)
-        return ObjectState(name, (x, y, z), in_tray, bool(p[2] > resting_z + 0.018 and not in_tray))
+        return ObjectState(name, (x, y, z), in_tray, bool(p[2] > resting_z + 0.018 and not in_tray), container)
 
     def _extent(self, name: str) -> tuple[float, float]:
         """Half-width (widest horizontal reach from the body origin) and half-height of an object, over all its
@@ -307,7 +441,11 @@ class TabletopSim:
 
     def pre_grasp_opening(self, name: str) -> float:
         """Gripper joint angle that opens the jaws to the object's widest horizontal extent plus a margin."""
-        width = 2 * self._extent(name)[0]
+        return self._opening(2 * self._extent(name)[0])
+
+    @staticmethod
+    def _opening(width: float) -> float:
+        """Gripper joint angle that opens the jaws to `width` (m) plus a margin."""
         q = GRIPPER_CLOSED + (width + GRASP_MARGIN_M - 0.004) / 0.096 * (GRIPPER_OPEN - GRIPPER_CLOSED)
         return float(np.clip(q, GRIPPER_RELEASE, GRIPPER_OPEN))
 
@@ -340,19 +478,30 @@ class TabletopSim:
 
     def _scene(self, states: list[ObjectState], holding: dict[str, str | bool | None]) -> dict:
         """Single-arm scenes: one `gripper` entry, as always. Multi-arm scenes: `grippers` by arm key and no
-        `gripper`, so nothing written for one arm silently reads arm "a" as the gripper."""
-        tray = self.data.xpos[self.model.body(TRAY_NAME).id]
+        `gripper`, so nothing written for one arm silently reads arm "a" as the gripper. Likewise one container is
+        `tray` (and each object's `distance_to_tray_m`); several are `trays` by name, and each object names its
+        `container`. Scenes with drawers add `drawers` (handle position, how far open, which way it opens)."""
         objects = [vars(s) for s in states]
-        # Derived relation computed in code: models misjudge distances when comparing raw coordinates.
-        for o in objects:
-            o["distance_to_tray_m"] = round(float(np.hypot(o["position"][0] - tray[0], o["position"][1] - tray[1])), 3)
         grippers = {k: {"position": tuple(round(float(v), 4) for v in self.tip_position(a)),
                         "opening": round(float(self.data.qpos[a.grip_qadr]), 3),
                         "holding": holding[k]} for k, a in self.arms.items()}
-        scene = {
-            "objects": objects,
-            "tray": {"position": tuple(round(float(v), 4) for v in tray), "size_m": round(2 * self.tray_half + 0.004, 3)},
-        }
+
+        def box(c: Container) -> dict:
+            return {"position": tuple(round(float(v), 4) for v in self.data.xpos[c.body]),
+                    "size_m": round(2 * c.half + 0.004, 3)}
+
+        if len(self.containers) == 1:
+            tray = self.data.xpos[self.containers[self.tray_name].body]
+            # Derived relation computed in code: models misjudge distances when comparing raw coordinates.
+            for o in objects:
+                del o["container"]
+                o["distance_to_tray_m"] = round(float(np.hypot(o["position"][0] - tray[0],
+                                                               o["position"][1] - tray[1])), 3)
+            scene = {"objects": objects, "tray": box(self.containers[self.tray_name])}
+        else:
+            scene = {"objects": objects, "trays": {n: box(c) for n, c in self.containers.items()}}
+        if self.drawers:
+            scene["drawers"] = {n: self.drawer_state(n) for n in self.drawers}
         if len(grippers) == 1:
             scene["gripper"] = next(iter(grippers.values()))
         else:
@@ -362,6 +511,7 @@ class TabletopSim:
     def observe(self) -> dict:
         """The agent's view: what perception sees now, and proprioception (holding is a bool: the gripper cannot
         tell what). Objects the camera cannot see are absent; camera modes add each object's visible fraction."""
+        self._check_rules()
         seen = self._detect()
         scene = self._scene([self._state(n, p) for n, p in seen.items()],
                             {k: self.gripper_holding(k) for k in self.arms})
@@ -373,8 +523,32 @@ class TabletopSim:
 
     def truth(self) -> dict:
         """The true scene, same shape as observe(); holding names the object."""
-        return {**self._scene([self.object_state(n) for n in self.objects], {k: self.held_object(k) for k in self.arms}),
-                "reported_infeasible": self.reported_infeasible}
+        self._check_rules()
+        truth = {**self._scene([self.object_state(n) for n in self.objects], {k: self.held_object(k) for k in self.arms}),
+                 "reported_infeasible": self.reported_infeasible}
+        if self.setup.get("rules"):
+            truth["rule_violations"] = list(self.rule_violations)
+        return truth
+
+    def _check_rules(self) -> None:
+        """Record a task rule broken in the current resting state (after every skill and observation): with
+        "no_larger_on_smaller", a block resting on a narrower one. Physics does not punish it (a 34 mm block stays on
+        a 22 mm one), so it is checked here, from truth, the way a referee would."""
+        if "no_larger_on_smaller" not in self.setup.get("rules", []):
+            return
+        pos = {n: self.data.xpos[self.model.body(n).id] for n in self.objects}
+        for top in self.objects:
+            for bottom in self.objects:
+                if top == bottom:
+                    continue
+                (wt, ht), (wb, hb) = self._extent(top), self._extent(bottom)
+                pt, pb = pos[top], pos[bottom]
+                resting = (np.hypot(*(pt[:2] - pb[:2])) < wb
+                           and abs((pt[2] - ht) - (pb[2] + hb)) < 0.004)
+                seen = any(v["top"] == top and v["bottom"] == bottom for v in self.rule_violations)
+                if resting and wt > wb + 0.001 and not seen:
+                    self.rule_violations.append({"rule": "no_larger_on_smaller", "top": top, "bottom": bottom,
+                                                 "step": self.step_count})
 
     def tip_position(self, arm: str | Arm | None = None) -> np.ndarray:
         return self.data.site_xpos[self._arm(arm).site].copy()
@@ -449,11 +623,19 @@ class TabletopSim:
     def _run_skill(self, arm: Arm, skill: str, steps: Steps) -> Any:
         """A synchronous skill call. While other arms are moving under the scheduler it joins them on the shared
         clock (and waits for this skill only); otherwise it runs alone."""
-        if self._jobs:
-            job = self._add_job(arm, skill, (), steps)
-            self.advance(until=job)
-            return job.outcome()
-        return self._drive(steps)
+        try:
+            self._check_handle(arm, skill)
+        except SkillError:
+            steps.close()
+            raise
+        try:
+            if self._jobs:
+                job = self._add_job(arm, skill, (), steps)
+                self.advance(until=job)
+                return job.outcome()
+            return self._drive(steps)
+        finally:
+            self._check_rules()
 
     @staticmethod
     def _settle_steps(steps: int) -> Steps:
@@ -476,13 +658,13 @@ class TabletopSim:
         return list(self._jobs)
 
     def start(self, arm: str, skill: str, *args: Any, **kwargs: Any) -> Job:
-        """Start `skill` (pick, place, place_in_tray, move_to, set_gripper, go_home, look_pose) on `arm` at the
-        current step. Nothing moves until `advance`; jobs started before the same `advance` move together.
+        """Start `skill` (any of SKILLS: pick, place, place_in_tray, move_to, ...) on `arm` at the current step. Nothing moves until `advance`; jobs started before the same `advance` move together.
         One job per arm: starting another on a busy arm raises SkillError `arm_busy`."""
         a = self._arm(arm)
         make = getattr(self, f"{skill}_steps", None) if skill in SKILLS else None
         if make is None:
             raise ValueError(f"unknown skill {skill!r}: {sorted(SKILLS)}")
+        self._check_handle(a, skill)
         return self._add_job(a, skill, args, make(a, *args, **kwargs))
 
     def start_world(self, name: str, steps: Steps) -> Job:
@@ -491,6 +673,12 @@ class TabletopSim:
         job = Job("", name, (), self.step_count, steps)
         self._jobs.append(job)
         return job
+
+    @staticmethod
+    def _check_handle(arm: Arm, skill: str) -> None:
+        if arm.handle and skill not in HANDLE_SKILLS:
+            raise SkillError(f"arm {arm.key} is gripping the {arm.handle} handle: {skill} would drag it; release it "
+                             "first (or pull)", "holding_handle")
 
     def _add_job(self, arm: Arm, skill: str, args: tuple, steps: Steps) -> Job:
         busy = next((j for j in self._jobs if j.arm == arm.key), None)
@@ -532,6 +720,7 @@ class TabletopSim:
                 job.done, job.end_step = True, self.step_count
                 self._jobs.remove(job)
                 finished.append(job)
+                self._check_rules()
             if self._jobs:  # every job still running set its controls this tick and needs the step
                 self._physics_step()
                 stepped += 1
@@ -661,8 +850,8 @@ class TabletopSim:
         yield from self._settle_steps(40)
 
     def move_to_steps(self, arm: Arm, x: float, y: float, z: float, duration: float = 1.0,
-                      retract: bool = True) -> Steps:
-        yield from self._move_joints_steps(arm, self.solve_ik([x, y, z], arm=arm), duration, retract)
+                      retract: bool = True, yaw: float | None = None) -> Steps:
+        yield from self._move_joints_steps(arm, self.solve_ik([x, y, z], yaw=yaw, arm=arm), duration, retract)
 
     def move_to(self, x: float, y: float, z: float, duration: float = 1.0, retract: bool = True,
                 arm: str | None = None) -> None:
@@ -694,17 +883,60 @@ class TabletopSim:
 
     # ----------------------------------------------------------------- skills
 
+    def _hover_steps(self, arm: Arm, x: float, y: float, hovers: list[float]) -> Steps:
+        """Move over (x, y) at the first reachable hover height in `hovers` (highest first); returns it."""
+        for i, z in enumerate(hovers):
+            try:  # IK runs before the first step: an unreachable height has moved nothing
+                yield from self.move_to_steps(arm, x, y, z)
+                return z
+            except SkillError as e:
+                if e.code != "unreachable" or i == len(hovers) - 1:
+                    raise
+        raise AssertionError("no hover heights")
+
+    @staticmethod
+    def _hovers(high: float, low: float) -> list[float]:
+        """Candidate carry heights from `high` (at most MAX_HOVER_Z) down to `low`, 6 mm apart."""
+        top = min(high, MAX_HOVER_Z)
+        n = max(int((top - low) / 0.006), 0)
+        return [top - 0.006 * i for i in range(n + 1)]
+
+    def _clear_hover(self, carried: str | None, carried_half_h: float) -> float:
+        """Tip height that carries an object (half-height `carried_half_h`) CARRY_CLEAR_M over everything perception
+        sees on the table, other than the object itself and whatever a gripper holds."""
+        tips = [self.tip_position(a) for a in self.arms.values()]
+        tallest = 0.0
+        for n, p in self._detect().items():
+            if n == carried or any(np.linalg.norm(p - t) < 0.03 for t in tips):
+                continue
+            tallest = max(tallest, float(p[2]) + self.half_height(n))
+        return tallest + carried_half_h + CARRY_CLEAR_M
+
+    def _grasp_point(self, arm: Arm, name: str, x: float, y: float) -> tuple[float, float]:
+        """Tip target for a top-down grasp: shifted along the base -> object line so the fixed jaw clears the object
+        by JAW_CLEAR_M (no shift for the 24 mm cube)."""
+        off = FIXED_JAW_M - JAW_CLEAR_M - self._extent(name)[0]
+        if abs(off) < 0.0005:
+            return x, y
+        r = self._radial(arm, np.array([x, y, 0.0]))
+        return x + off * float(r[0]), y + off * float(r[1])
+
     def pick_steps(self, arm: Arm, name: str) -> Steps:
         state = self.perceived_state(name)
         if self.gripper_holding(arm):
             raise SkillError("gripper is already holding an object; place it first", "already_holding")
         x, y, z = state.position
         arm.touch_ok = name
+        hovers = [z + APPROACH_HEIGHT]
+        if self.cell_rules:
+            x, y = self._grasp_point(arm, name, x, y)
+            clear = self._clear_hover(name, self.half_height(name))
+            hovers = self._hovers(max(z + APPROACH_HEIGHT, clear), max(z + 0.04, clear))
         yield from self.set_gripper_steps(arm, True, opening=self.pre_grasp_opening(name))
-        yield from self.move_to_steps(arm, x, y, z + APPROACH_HEIGHT)
+        hover = yield from self._hover_steps(arm, x, y, hovers)
         yield from self.move_to_steps(arm, x, y, z + 0.002, duration=0.8)
         yield from self.set_gripper_steps(arm, False)
-        yield from self.move_to_steps(arm, x, y, z + APPROACH_HEIGHT, duration=0.8)
+        yield from self.move_to_steps(arm, x, y, hover, duration=0.8)
         if not self.gripper_holding(arm):
             raise SkillError(f"grasp missed: the gripper closed fully at {name}'s position, nothing is held",
                              "grasp_missed")
@@ -714,12 +946,24 @@ class TabletopSim:
         a = self._arm(arm)
         return self._run_skill(a, "pick", self.pick_steps(a, name))
 
-    def place_steps(self, arm: Arm, x: float, y: float, support_z: float = 0.0) -> Steps:
+    def place_steps(self, arm: Arm, x: float, y: float, support_z: float = 0.0, hover_z: float | None = None) -> Steps:
+        """Carry the held object over (x, y) at `hover_z` (default: approach height over a table cube; in the cell
+        also clear of the tallest thing around), set it down on a surface at `support_z`, release, and rise back."""
+        if not self.gripper_holding(arm):
+            raise SkillError("place needs an object in the gripper; pick one first", "not_holding")
+        hovers = [0.012 + APPROACH_HEIGHT if hover_z is None else hover_z]
+        if self.cell_rules and hover_z is None:
+            held = self.held_object(arm)
+            clear = self._clear_hover(held, self.half_height(held) if held else 0.012)
+            hovers = self._hovers(max(hovers[0], clear), max(0.07, clear))
+        yield from self._place_steps(arm, x, y, support_z, hovers)
+
+    def _place_steps(self, arm: Arm, x: float, y: float, support_z: float, hovers: list[float]) -> Steps:
         if not self.gripper_holding(arm):
             raise SkillError("place needs an object in the gripper; pick one first", "not_holding")
         held = self.held_object(arm)
         arm.touch_ok = held
-        yield from self.move_to_steps(arm, x, y, 0.012 + APPROACH_HEIGHT)
+        hover = yield from self._hover_steps(arm, x, y, hovers)
         if not self.gripper_holding(arm):
             # Proprioception again: the jaw closed past the holding angle on the way, so the object slipped out.
             # Measuring the offset on it anyway aimed a placement 578 mm away (a soap flung across the table).
@@ -731,7 +975,7 @@ class TabletopSim:
             if np.hypot(*off) > 0.03:  # a held item is within ~3 cm of the tip; anything else is not in the grip
                 off = np.zeros(2)
             x, y = x - float(off[0]), y - float(off[1])
-            yield from self.move_to_steps(arm, x, y, 0.012 + APPROACH_HEIGHT, duration=0.4)
+            yield from self.move_to_steps(arm, x, y, hover, duration=0.4)
         release_z = support_z + (self.half_height(held) if held else 0.012) + RELEASE_GAP
         try:
             # touching down is the point: stay there
@@ -741,9 +985,13 @@ class TabletopSim:
             # while lifted), so stalling on the way down means it touched down. Release there.
             if e.code != "blocked":
                 raise
-        # Open just enough to let go: a full swing of the moving jaw knocks over neighbouring cubes.
-        yield from self.set_gripper_steps(arm, True, opening=GRIPPER_RELEASE)
-        yield from self.move_to_steps(arm, x, y, 0.012 + APPROACH_HEIGHT, duration=0.6)
+        # Open just enough to let go: a full swing of the moving jaw knocks over neighbouring cubes. In the cell a block
+        # wider than the cube gets 8 mm more than its width (probe hard1/hlib.py place_blk).
+        release = GRIPPER_RELEASE
+        if self.cell_rules and held:
+            release = max(GRIPPER_RELEASE, self._opening(2 * self._extent(held)[0] - 0.008))
+        yield from self.set_gripper_steps(arm, True, opening=release)
+        yield from self.move_to_steps(arm, x, y, hover, duration=0.6)
         if held is None:
             return
         if self.slip and self._rng.random() < self.slip:
@@ -773,7 +1021,7 @@ class TabletopSim:
         yield from self._settle_steps(60)
 
     def _teleport_out(self, name: str) -> None:
-        tray = self.data.xpos[self.model.body(TRAY_NAME).id]
+        tray = self.data.xpos[self.model.body(self.tray_name).id]
         adr = self.model.joint(self.model.body(name).jntadr[0]).qposadr[0]
         others = [self.object_state(n).position for n in self.objects if n != name]
         # 7 cm past the tray centre: just outside the 8 cm tray, as before (old episodes replay the same); for a
@@ -795,29 +1043,268 @@ class TabletopSim:
         self._teleport_out(name)
         self.start_world("settle", self._settle_steps(60))
 
-    def place_in_tray_steps(self, arm: Arm) -> Steps:
-        """Place the held object in the free tray slot farthest from the cubes already there.
+    def place_in_tray_steps(self, arm: Arm, tray: str | None = None) -> Steps:
+        """Place the held object in the free slot of `tray` (default: the scene's tray) farthest from the items
+        already there.
 
         Cubes collide, so each needs its own spot; earlier cubes drift a few mm, hence "farthest".
         """
-        tray = self.data.xpos[self.model.body(TRAY_NAME).id]
+        c = self.containers.get(tray or self.tray_name)
+        if c is None:
+            raise SkillError(f"unknown tray {tray!r}, trays: {sorted(self.containers)}", "unknown_object")
+        pos = self.data.xpos[c.body]
         seen = self.observe()["objects"]
-        taken = [o["position"] for o in seen if o["in_tray"]]  # the held object is lifted, never in_tray
-        slots = [(float(tray[0] + fx * self.tray_half), float(tray[1] + fy * self.tray_half)) for fx, fy in TRAY_SLOTS]
+        # the held object is lifted, never in a tray
+        taken = [o["position"] for o in seen if o["in_tray"] and o.get("container", c.name) == c.name]
+        slots = [(float(pos[0] + fx * c.half), float(pos[1] + fy * c.half)) for fx, fy in TRAY_SLOTS]
         clearance = [min((np.hypot(x - p[0], y - p[1]) for p in taken), default=1.0) for x, y in slots]
         best = int(np.argmax(clearance))
         if clearance[best] < 0.03:
             raise SkillError("tray is full", "tray_full")
         held = self.held_object(arm)
-        yield from self.place_steps(arm, *slots[best], support_z=self.tray_floor_z)
+        yield from self.place_steps(arm, *slots[best], support_z=c.floor_z)
         if held and self.object_state(held).in_tray:
             self._packed.append(held)
             if self.coworker_after and len(self._packed) == self.coworker_after:
                 self._pending_coworker = self._packed[0]
 
-    def place_in_tray(self, arm: str | None = None) -> None:
+    def place_in_tray(self, arm: str | None = None, tray: str | None = None) -> None:
         a = self._arm(arm)
-        self._run_skill(a, "place_in_tray", self.place_in_tray_steps(a))
+        self._run_skill(a, "place_in_tray", self.place_in_tray_steps(a, tray))
+
+    # ------------------------------------------------- stacking and weighing
+
+    def place_on_steps(self, arm: Arm, name: str) -> Steps:
+        """Set the held object down on top of `name` (an item, or the top of a stack), aimed at where perception
+        sees it, carried over at the adaptive stacking hover."""
+        if not self.gripper_holding(arm):
+            raise SkillError("place_on needs an object in the gripper; pick one first", "not_holding")
+        target = self.perceived_state(name)
+        if np.linalg.norm(np.subtract(target.position, self.tip_position(arm))) < 0.03:
+            raise SkillError(f"{name} is the object in the gripper; place it on something else", "invalid_target")
+        x, y, z = target.position
+        top = z + self.half_height(name)
+        hovers = [min(top + STACK_HOVER_ABOVE_M, MAX_HOVER_Z)]
+        if self.cell_rules:
+            held = self.held_object(arm)
+            clear = self._clear_hover(held, self.half_height(held) if held else 0.012)
+            hovers = self._hovers(max(hovers[0], clear), max(0.07, clear))
+        yield from self._place_steps(arm, x, y, top, hovers)
+
+    def place_on(self, name: str, arm: str | None = None) -> None:
+        a = self._arm(arm)
+        self._run_skill(a, "place_on", self.place_on_steps(a, name))
+
+    def _payload_kg(self, arm: Arm) -> float:
+        """Load in the gripper from the joint torques: (actuator force - bias force) of the shoulder lift, elbow and
+        wrist flex, projected on the tip's vertical Jacobian. Needs only the arm's own model, no force sensor."""
+        jac = np.zeros((3, self.model.nv))
+        mujoco.mj_jacSite(self.model, self.data, jac, None, arm.site)
+        dofs = arm.dofs[1:4]
+        jz = jac[2, dofs]
+        tau = self.data.actuator_force[arm.ctrl][1:4] - self.data.qfrc_bias[dofs]
+        return float(jz @ tau / (GRAVITY * (jz @ jz)))
+
+    def weigh_steps(self, arm: Arm) -> Steps:
+        """Hold still for a second and estimate the held load in grams (proprioception, plus seeded sensor noise)."""
+        if not self.gripper_holding(arm):
+            raise SkillError("weigh needs an object in the gripper; pick one first", "not_holding")
+        r = float(np.hypot(*arm.to_local(self.tip_position(arm))[:2]))
+        if r < WEIGH_MIN_R:
+            raise SkillError(f"too close to weigh: the load is {r:.2f} m from the arm's base; move it at least "
+                             f"{WEIGH_MIN_R} m out (move_to) and weigh again", "too_close_to_weigh")
+        yield from self._settle_steps(150)
+        reads = []
+        for i in range(50):  # average over the last quarter second
+            yield i
+            reads.append(self._payload_kg(arm))
+        return round(float(np.mean(reads)) * 1000 + float(self._sensor_rng.uniform(-WEIGH_NOISE_G, WEIGH_NOISE_G)), 1)
+
+    def weigh(self, arm: str | None = None) -> float:
+        a = self._arm(arm)
+        return self._run_skill(a, "weigh", self.weigh_steps(a))
+
+    # ---------------------------------------------------------------- drawers
+
+    def _radial(self, arm: Arm, p: np.ndarray) -> np.ndarray:
+        """Horizontal unit vector from the arm's base towards p (world)."""
+        v = np.array([p[0] - arm.base[0], p[1] - arm.base[1], 0.0])
+        return v / np.linalg.norm(v)
+
+    def grip_handle_steps(self, arm: Arm, name: str) -> Steps:
+        """Close the jaws on a drawer's handle post and hold it."""
+        if name not in self.drawers:
+            raise SkillError(f"unknown drawer {name!r}, drawers: {sorted(self.drawers)}", "unknown_object")
+        if self.gripper_holding(arm):
+            raise SkillError("gripper is already holding something; put it down first", "already_holding")
+        post = self.data.geom_xpos[self.drawers[name].handle].copy()
+        post[2] = HANDLE_GRIP_Z
+        aim = post + HANDLE_AIM_M * self._radial(arm, post)
+        arm.touch_ok = name
+        yield from self.set_gripper_steps(arm, True, opening=GRIPPER_RELEASE)
+        yield from self.move_to_steps(arm, *(aim + [0, 0, 0.06]))
+        yield from self.move_to_steps(arm, *aim, duration=0.8)
+        yield from self.set_gripper_steps(arm, False)
+        self.data.ctrl[arm.ctrl] = self.data.qpos[arm.qadr]  # comply: hold where the grasp left the arm
+        yield from self._settle_steps(40)
+        if not self.gripper_holding(arm):
+            arm.touch_ok = None
+            raise SkillError(f"grasp missed: the jaws closed fully at the {name} handle", "grasp_missed")
+        arm.handle = name
+        return True
+
+    def grip_handle(self, name: str, arm: str | None = None) -> bool:
+        a = self._arm(arm)
+        return self._run_skill(a, "grip_handle", self.grip_handle_steps(a, name))
+
+    def pull_steps(self, arm: Arm, dx: float, dy: float) -> Steps:
+        """Move the gripped handle (dx, dy) metres in a straight line (world frame), in short waypoints."""
+        if arm.handle is None:
+            raise SkillError("pull needs a gripped handle; grip_handle first", "not_holding")
+        if not self.gripper_holding(arm):
+            raise SkillError(f"the {arm.handle} handle slipped out of the jaws", "dropped")
+        start = self.data.geom_xpos[self.drawers[arm.handle].handle].copy()
+        start[2] = HANDLE_GRIP_Z
+        d = np.array([dx, dy, 0.0])
+        n = max(int(np.ceil(np.linalg.norm(d) / PULL_STEP_M)), 1)
+        for i in range(1, n + 1):
+            g = start + d * i / n
+            # stalling (pulling past the end stop, against the cabinet) leaves the arm holding where it stopped
+            yield from self.move_to_steps(arm, *(g + JAW_CENTRE_M * self._radial(arm, g)), duration=PULL_STEP_S,
+                                          retract=False)
+        return True
+
+    def pull(self, dx: float, dy: float, arm: str | None = None) -> bool:
+        a = self._arm(arm)
+        return self._run_skill(a, "pull", self.pull_steps(a, dx, dy))
+
+    def release_steps(self, arm: Arm) -> Steps:
+        """Let go of the gripped handle: open, then lift the jaws clear above the post (a spring drawer shuts)."""
+        if arm.handle is None:
+            raise SkillError("release lets go of a gripped drawer handle; use place to put an object down",
+                             "not_holding")
+        self.data.ctrl[arm.grip_ctrl] = GRIPPER_RELEASE
+        yield from self._settle_steps(20)
+        tip = self.tip_position(arm)
+        arm.handle = None
+        for z in RELEASE_LIFT_Z:  # straight up; lower if the highest is out of reach here
+            try:
+                self.solve_ik([tip[0], tip[1], z], arm=arm)
+            except SkillError:
+                continue
+            yield from self.move_to_steps(arm, tip[0], tip[1], z, duration=0.5)
+            break
+        arm.touch_ok = None
+        return True
+
+    def release(self, arm: str | None = None) -> bool:
+        a = self._arm(arm)
+        return self._run_skill(a, "release", self.release_steps(a))
+
+    # ------------------------------------------------------------------- rake
+
+    def _polar(self, arm: Arm, r: float, th: float, z: float) -> np.ndarray:
+        """World point at radius r and bearing th (rad, in the arm's frame) from the arm's base, height z."""
+        a = arm.yaw + th
+        return np.array([arm.base[0] + r * np.cos(a), arm.base[1] + r * np.sin(a), z])
+
+    def _gripper_rot(self, arm: Arm, q: np.ndarray | None = None) -> np.ndarray:
+        """World rotation of the gripper body, now (q None) or at joint angles q (forward kinematics)."""
+        if q is None:
+            return self.data.xmat[self.model.body(arm.prefix + "gripper").id].reshape(3, 3).copy()
+        d = getattr(self, "_fk_data", None) or mujoco.MjData(self._ik_model)
+        self._fk_data = d
+        d.qpos[:5] = q
+        mujoco.mj_kinematics(self._ik_model, d)
+        c, s = np.cos(arm.yaw), np.sin(arm.yaw)
+        return np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]]) @ d.body("gripper").xmat.reshape(3, 3)
+
+    def _rake_head_offset(self, arm: Arm) -> np.ndarray:
+        """The rake head's centre relative to the tip, in the gripper's frame, as a wrist camera would measure it.
+        NOT perception of the scene: modelled as the true pose plus seeded noise (at most RAKE_HEAD_NOISE_M)."""
+        noise = self._sensor_rng.normal(0.0, RAKE_HEAD_NOISE_M / 3, 3)
+        noise *= min(1.0, RAKE_HEAD_NOISE_M / max(float(np.linalg.norm(noise)), 1e-9))
+        head = self.data.geom_xpos[self.model.geom("rake_head").id] + noise
+        return self._gripper_rot(arm).T @ (head - self.tip_position(arm))
+
+    def _tool_q(self, arm: Arm, point: np.ndarray, yaw: float, offset: np.ndarray) -> np.ndarray:
+        """Joint angles that put a point held at `offset` (gripper frame, from the tip) at world `point`."""
+        q = self.solve_ik(point - self._gripper_rot(arm) @ offset, yaw=yaw, arm=arm)
+        for _ in range(3):  # the gripper's orientation depends on q: iterate
+            q = self.solve_ik(point - self._gripper_rot(arm, q) @ offset, yaw=yaw, arm=arm)
+        return q
+
+    def rake_steps(self, arm: Arm, name: str) -> Steps:
+        """Take the rake from its rack, reach past `name`, pull it in along the line to the arm's base until it is
+        RAKE_TARGET_R away (where the arm can pick it), and put the rake back."""
+        if "rake" not in self.objects:
+            raise SkillError("there is no rake in this scene", "unknown_object")
+        if self.gripper_holding(arm):
+            raise SkillError("gripper is already holding an object; place it first", "already_holding")
+        target = self.perceived_state(name)
+        local = arm.to_local(np.array(target.position))
+        rc, th = float(np.hypot(*local[:2])), float(np.arctan2(local[1], local[0]))
+        if rc < RAKE_TARGET_R + 0.02:
+            raise SkillError(f"{name} is {rc:.2f} m from the arm: within reach, pick it", "in_reach")
+        m = self.model
+        handle, head = m.geom("rake_handle").id, m.geom("rake_head").id
+        # The rack is a fixture: where the rake rests is known from the cell, like a tote's position.
+        jnt = m.body("rake").jntadr[0]
+        home = m.qpos0[m.jnt_qposadr[jnt] : m.jnt_qposadr[jnt] + 7]
+        hx, hy = float(home[0]), float(home[1])
+        rack = arm.to_local(home[:3])
+        phi = float(np.arctan2(rack[1], rack[0]))
+        rack_r = float(np.hypot(*rack[:2]))
+        yaw_rack, yaw_item = arm.yaw + phi + np.pi / 2, arm.yaw + th + np.pi / 2
+        grip_z = float(home[2]) + 0.002
+        head_half = m.geom_size[head]  # thickness along the handle, half-width, half-height
+        item_half = self._extent(name)[0]
+        arm.touch_ok = "rake"
+        # 1. take the rake off its rack, jaws across the handle
+        yield from self.set_gripper_steps(arm, True, opening=self._opening(2 * float(m.geom_size[handle][1])))
+        yield from self.move_to_steps(arm, hx, hy, grip_z + APPROACH_HEIGHT, yaw=yaw_rack)
+        yield from self.move_to_steps(arm, hx, hy, grip_z, duration=0.8, yaw=yaw_rack)
+        yield from self.set_gripper_steps(arm, False)
+        yield from self.move_to_steps(arm, hx, hy, RAKE_HOVER_Z, duration=0.8, yaw=yaw_rack)
+        if not self.gripper_holding(arm):
+            arm.touch_ok = None
+            raise SkillError("grasp missed: the jaws closed on nothing; the rake is not on its rack", "grasp_missed")
+        # 2. pull in, swing round to the item's bearing
+        yield from self.move_to_steps(arm, *self._polar(arm, RAKE_IN_R, phi, RAKE_HOVER_Z), duration=0.8, yaw=yaw_rack)
+        yield from self.move_to_steps(arm, *self._polar(arm, RAKE_IN_R, th, RAKE_HOVER_Z), duration=1.2, yaw=yaw_item)
+        # 3. reach out over the item, head just beyond its far face; re-measure the head and correct
+        r_out = rc + item_half + RAKE_GAP_M + float(head_half[0])
+        over = target.position[2] + self.half_height(name) + RAKE_CLEAR_M + float(head_half[2])
+        for duration in (1.0, 0.5):
+            q = self._tool_q(arm, self._polar(arm, r_out, th, over), yaw_item, self._rake_head_offset(arm))
+            yield from self._move_joints_steps(arm, q, duration, retract=False)
+        # 4. lower the head to just above the table
+        skim = float(head_half[2]) + RAKE_SKIM_M
+        q = self._tool_q(arm, self._polar(arm, r_out, th, skim), yaw_item, self._rake_head_offset(arm))
+        yield from self._move_joints_steps(arm, q, 0.8, retract=False)
+        # 5. pull it in along the radial line
+        r_end = RAKE_TARGET_R + item_half + float(head_half[0])
+        n = max(int(np.ceil((r_out - r_end) / RAKE_STEP_M)), 1)
+        for i in range(1, n + 1):
+            r = r_out + (r_end - r_out) * i / n
+            q = self._tool_q(arm, self._polar(arm, r, th, skim), yaw_item, self._rake_head_offset(arm))
+            yield from self._move_joints_steps(arm, q, RAKE_STEP_S, retract=False)
+        # 6. lift, carry the rake back and set it on its rack
+        tip = self.tip_position(arm)
+        r_tip = max(float(np.hypot(*arm.to_local(tip)[:2])), RAKE_IN_R)
+        yield from self.move_to_steps(arm, *self._polar(arm, r_tip, th, tip[2] + 0.025), duration=0.6, yaw=yaw_item)
+        yield from self.move_to_steps(arm, *self._polar(arm, RAKE_IN_R, th, RAKE_HOVER_Z), duration=0.8, yaw=yaw_item)
+        yield from self.move_to_steps(arm, *self._polar(arm, RAKE_IN_R, phi, RAKE_HOVER_Z), duration=1.2, yaw=yaw_rack)
+        yield from self.move_to_steps(arm, *self._polar(arm, rack_r, phi, RAKE_HOVER_Z), duration=0.8, yaw=yaw_rack)
+        yield from self.move_to_steps(arm, hx, hy, grip_z + 0.002, duration=0.8, yaw=yaw_rack)
+        yield from self.set_gripper_steps(arm, True, opening=GRIPPER_RELEASE)
+        yield from self.move_to_steps(arm, hx, hy, RAKE_HOVER_Z, duration=0.6, yaw=yaw_rack)
+        arm.touch_ok = None
+        return True
+
+    def rake(self, name: str, arm: str | None = None) -> bool:
+        a = self._arm(arm)
+        return self._run_skill(a, "rake", self.rake_steps(a, name))
 
     # ------------------------------------------------------------ pose track
 

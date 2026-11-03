@@ -1,0 +1,33 @@
+<mujoco model="robomcp cell hanoi">
+  <!-- Tower of Hanoi across the cell (probe hard1/hanoi.py). Three cube blocks, 34 / 28 / 22 mm, the same material as
+       the 24 mm cubes (1447 kg/m^3), start stacked on A's peg; the order wants them on B's peg in the same order, never
+       a larger block on a smaller one (not punished by physics: TabletopSim monitors it, setup rules
+       "no_larger_on_smaller"). Pegs are marks on the table: A's (0.12, 0.17) and B's (0.43, -0.17) private, a shared
+       one in the lens (0.245, 0); the relay spot (0.305, 0) lies on the base-base line, where both arms' jaws line up
+       (off it their jaw yaws differ ~32 deg). Blocks below 18 mm were not graspable (16 mm: 0 / 10). -->
+  <include file="cell_base.xml"/>
+
+  <worldbody>
+    <geom name="peg_a" type="cylinder" size="0.022 0.0005" pos="0.12 0.17 0.0005" rgba="0.3 0.3 0.3 0.5" contype="0"
+      conaffinity="0"/>
+    <geom name="peg_lens" type="cylinder" size="0.022 0.0005" pos="0.245 0 0.0005" rgba="0.3 0.3 0.3 0.5" contype="0"
+      conaffinity="0"/>
+    <geom name="peg_b" type="cylinder" size="0.022 0.0005" pos="0.43 -0.17 0.0005" rgba="0.3 0.3 0.3 0.5" contype="0"
+      conaffinity="0"/>
+    <geom name="relay_spot" type="cylinder" size="0.012 0.0005" pos="0.305 0 0.0005" rgba="0.3 0.3 0.3 0.5"
+      contype="0" conaffinity="0"/>
+
+    <body name="blue_block" pos="0.12 0.17 0.0175" euler="0 0 0.9561">
+      <freejoint/>
+      <geom class="item" name="blue_block" type="box" size="0.017 0.017 0.017" mass="0.05687" rgba="0.15 0.3 0.85 1"/>
+    </body>
+    <body name="green_block" pos="0.12 0.17 0.0485" euler="0 0 0.9561">
+      <freejoint/>
+      <geom class="item" name="green_block" type="box" size="0.014 0.014 0.014" mass="0.03176" rgba="0.15 0.7 0.25 1"/>
+    </body>
+    <body name="orange_block" pos="0.12 0.17 0.0740" euler="0 0 0.9561">
+      <freejoint/>
+      <geom class="item" name="orange_block" type="box" size="0.011 0.011 0.011" mass="0.01541" rgba="0.95 0.5 0.1 1"/>
+    </body>
+  </worldbody>
+</mujoco>
