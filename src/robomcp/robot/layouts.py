@@ -223,3 +223,88 @@ def scene_layout(scene: str, seed: int) -> Layout | None:
     """The seeded layout for a scene registered here, or None."""
     make = LAYOUTS.get(scene)
     return make(random.Random(seed)) if make else None
+
+
+# ------------------------------------------------------------------ single-arm scenes (moved from the server)
+
+def tabletop_layout(rng: random.Random, objects: list[str]) -> Layout:
+    """Tabletop: every object somewhere in front of the arm, 5 cm apart."""
+    layout: Layout = {}
+    taken: list[tuple[float, float]] = []
+    for name in objects:
+        while True:
+            x, y = rng.uniform(0.15, 0.27), rng.uniform(-0.12, 0.10)
+            if all((x - a) ** 2 + (y - b) ** 2 > 0.05**2 for a, b in taken):
+                break
+        taken.append((x, y))
+        layout[name] = (x, y)
+    return layout
+
+
+def kitting_layout(rng: random.Random, objects: list[str]) -> Layout:
+    """Kitting: every item somewhere in front of the arm, 4.5 cm apart (closer than the 10 cm open jaws, so
+    neighbours can get in the way), each turned by a random yaw."""
+    layout: Layout = {}
+    for name in objects:
+        while True:
+            x, y = rng.uniform(0.15, 0.28), rng.uniform(-0.13, 0.10)
+            if all((x - a) ** 2 + (y - b) ** 2 > 0.045**2 for a, b, _ in layout.values()):
+                break
+        layout[name] = (x, y, rng.uniform(-math.pi, math.pi))
+    return layout
+
+
+# Clutter scene (scripts/probe_clutter.py): the jaws close across the base → object direction, so the square cup
+# stands turned square to the arm (a 1 rad turn put its 4.5 cm diagonal between the jaws and the arm stalled), and
+# covered items sit 19 cm or more out (at 16 cm the wrist met the cup in 2 of 3 trials).
+SQUARE_TO_ARM = {"cyan_cup"}
+BEHIND_M = 0.035  # a box this far behind an item (away from the base) stalls the descending jaw: 6 / 6 blocked
+
+
+def clutter_layout(rng: random.Random, objects: list[str], setup: dict) -> Layout:
+    """Clutter: `setup.cover` {cover: item} puts the cover over the item; `setup.block` {obstacle: item} stands the
+    obstacle just behind the item, where the opening jaw comes down. Everything else is scattered 4.5 cm apart."""
+    layout: Layout = {}
+
+    def square(x: float, y: float) -> float:
+        return math.atan2(y, x) + rng.uniform(-0.15, 0.15)
+
+    def free(x: float, y: float, gap: float = 0.045) -> bool:
+        return all(math.hypot(x - a, y - b) > gap for a, b, _ in layout.values())
+
+    for cover, item in setup.get("cover", {}).items():
+        while not free(x := rng.uniform(0.19, 0.26), y := rng.uniform(-0.10, 0.07), 0.06):
+            pass
+        layout[item] = layout[cover] = (x, y, square(x, y))
+    for obstacle, item in setup.get("block", {}).items():
+        while True:
+            x, y = rng.uniform(0.17, 0.24), rng.uniform(-0.10, 0.07)
+            a = math.atan2(y, x)
+            bx, by = x + BEHIND_M * math.cos(a), y + BEHIND_M * math.sin(a)
+            if free(x, y, 0.06) and free(bx, by, 0.06):
+                break
+        layout[item], layout[obstacle] = (x, y, a), (bx, by, a)
+    # 6 cm clear around the scenario's items: a scattered neighbour at 4.5 cm blocked the uncovered cube (seed 4),
+    # a second obstruction the task did not set up.
+    staged = [layout[n][:2] for n in layout]
+    for name in objects:
+        if name in layout or name in setup.get("in_tray", []):
+            continue
+        while not (free(x := rng.uniform(0.15, 0.28), y := rng.uniform(-0.13, 0.10))
+                   and all(math.hypot(x - a, y - b) > 0.06 for a, b in staged)):
+            pass
+        layout[name] = (x, y, square(x, y) if name in SQUARE_TO_ARM else rng.uniform(-math.pi, math.pi))
+    return layout
+
+
+def reset_layout(scene: str, seed: int | None, objects: list[str], setup: dict) -> Layout | None:
+    """The layout reset_scene uses: None without a seed (model positions), else the scene's seeded layout."""
+    if seed is None:
+        return None
+    if scene == "kitting":
+        return kitting_layout(random.Random(seed), objects)
+    if scene == "clutter":
+        return clutter_layout(random.Random(seed), objects, setup)
+    if (cell := scene_layout(scene, seed)) is not None:
+        return cell  # the two-arm task scenes: ranges the scripted policies were probed over
+    return tabletop_layout(random.Random(seed), objects)
