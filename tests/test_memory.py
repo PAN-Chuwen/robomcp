@@ -174,7 +174,7 @@ def test_truth_diff_names_what_the_camera_never_saw(tmp_path):
              "gripper": {"holding": None}, "reported_infeasible": "blue_cube: not seen"}
     res = RunResult(goal="g", mode="verify", truth_before=truth, truth_after=truth, episode_log=str(log))
     facts = truth_diff(res)
-    assert "一次都没看到的：['blue_cube']" in facts and "blue_cube: not seen" in facts
+    assert "一次都没看到的：['blue_cube']；blue_cube 和 cyan_cup 在同一处" in facts and "blue_cube: not seen" in facts
     assert "0.2" not in facts  # no positions
 
 

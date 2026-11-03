@@ -118,26 +118,35 @@ def _observed(episode_log: str) -> set[str]:
     return names
 
 
+COVER_M = 0.03  # an unseen item this close (horizontally) to another object was under it or behind it
+
+
+def _dist(a: dict, b: dict) -> float:
+    return sum((p - q) ** 2 for p, q in zip(a["position"][:2], b["position"][:2])) ** 0.5
+
+
 def truth_diff(res: RunResult) -> str:
-    """Hindsight from ground truth, without positions: what was in the tote before and after, what moved or fell,
-    what the agent never saw, what was reported."""
+    """Hindsight from ground truth, without positions: what was on the table, what was in the tote before and after,
+    what moved or fell, what the agent never saw and what stood on top of it, what was reported."""
     from robomcp.agent.architectures import UPRIGHT_DROP_M
 
     before = {o["name"]: o for o in res.truth_before.get("objects", [])}
     after = {o["name"]: o for o in res.truth_after.get("objects", [])}
     tray0 = sorted(n for n, o in before.items() if o["in_tray"])
     tray1 = sorted(n for n, o in after.items() if o["in_tray"])
-    moved = sorted(n for n in before.keys() & after.keys() if not after[n]["in_tray"]
-                   and sum((a - b) ** 2 for a, b in zip(before[n]["position"][:2], after[n]["position"][:2])) ** .5
-                   > 0.01)
+    moved = sorted(n for n in before.keys() & after.keys() if not after[n]["in_tray"] and _dist(before[n], after[n]) > 0.01)
     fallen = sorted(n for n in before.keys() & after.keys() if not after[n]["in_tray"]
                     and after[n]["position"][2] < before[n]["position"][2] - UPRIGHT_DROP_M)
     unseen = sorted(before.keys() - _observed(res.episode_log)) if res.episode_log else []
+    # The trace only says "scene read": without this the distiller cannot know a cup stood where the cube was.
+    over = {n: [m for m in before if m != n and _dist(before[m], before[n]) < COVER_M] for n in unseen}
     held = res.truth_after.get("gripper", {}).get("holding")
     return "\n".join([
         f"箱子里，开始：{tray0 or '无'}；结束：{tray1 or '无'}",
         f"在桌上被挪动过的：{moved or '无'}；倒了的：{fallen or '无'}",
-        f"真实存在、但整集里相机一次都没看到的：{unseen or '无'}",
+        f"桌上的物体：{sorted(before)}",
+        f"真实存在、但整集里相机一次都没看到的：{unseen or '无'}"
+        + "".join(f"；{n} 和 {'、'.join(m)} 在同一处（被盖住或挡住）" for n, m in over.items() if m),
         f"结束时夹爪里：{held or '无'}；环境收到的不可行上报：{res.truth_after.get('reported_infeasible') or '无'}",
     ])
 
