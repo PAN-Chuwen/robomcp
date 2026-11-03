@@ -27,6 +27,8 @@ robomcp/
 │   ├── test_kitting.py             # cluttered layouts, orders checked from truth, infeasible needs a report
 │   ├── test_multi_arm.py           # two-arm cell: per-arm IK reach, scheduler (simultaneous, deterministic,
 │                                   #   arm_busy), handover through the lens, arm-arm contacts
+│   ├── test_multi_arm_server.py    # MCP tools on the cell: lockstep clock and agent groups, wait, run_parallel,
+│                                   #   rejected calls, gate per arm, replay with delayed slips, harness batching
 │   ├── test_perception.py          # camera estimates, hidden objects absent, seeded sensor error
 │   ├── test_replay.py              # replay reproduces scripted runs (also noisy camera), flags divergence
 │   ├── test_scene_export.py        # 3D replay geometry covers every logged body
@@ -39,7 +41,8 @@ robomcp/
     │                               #   detection, contact monitor (arm-arm too), pose track, look pose, rendering,
     │                               #   live frames, real-time pacing, failure injection (legacy slip)
     ├── perception.py               # Perception seam: oracle | seg-depth | colour-depth (top RGB-D camera)
-    ├── server.py                   # MCP server (MCPServer, stdio): 12 async tools; writes the episode log
+    ├── server.py                   # MCP server (MCPServer, stdio): 16 async tools; Clock: lockstep clock for several
+    │                               #   arms (agent groups, rounds, ticks); writes the episode log (start / end step)
     ├── safety.py                   # deterministic gate on move_to / place_at coordinates
     ├── scene_export.py             # visual geometry (scene.json + meshes.bin) for the web 3D replay
     ├── model/                      # SO-101 MJCF + STL meshes (MuJoCo Menagerie, Apache-2.0); scene.xml
@@ -58,7 +61,8 @@ robomcp/
         │                           #   order, belief over unseen items, checked macros; code or LLM policy)
         ├── tasks.py                # eval tasks with scene-based success checks; each names its scene and
         │                           #   scenario (items pre-placed in the tote, a co-worker who unpacks one)
-        ├── replay.py               # re-run an episode log on a fresh sim, compare each step, write viewer
+        ├── replay.py               # re-run an episode log on a fresh sim (several arms: one task per agent group
+        │                           #   through the clock), compare each step and its start / end step, write viewer
         ├── replay.html             # static replay viewer (frames + timeline + per-step check)
         ├── cli.py                  # robomcp-agent run | eval | replay | console
         ├── console.py              # web console server (MJPEG stream, events, POST /run)
@@ -171,17 +175,25 @@ API key: `DEEPSEEK_API_KEY` or `GEMINI_API_KEY` in `.env` (gitignored); on macOS
 
 ## CLI / tool reference
 
-- MCP tools: `get_scene`, `look`, `pick`, `place_in_tray`, `place_at`, `move_to`, `set_gripper`, `go_home`, `reset_scene`, `report_infeasible`, `start_recording`, `save_recording`. Skills return `{ok, message, error, scene}`; `error` is a failure code
-  (`SkillError` in `sim.py`: `grasp_missed`, `blocked`, `unreachable`, … plus `gate_blocked`).
-- Harness hides `look`, `start_recording`, `save_recording`, `reset_scene` from the model (`HIDDEN_TOOLS`).
+- MCP tools: `get_scene`, `look`, `pick`, `place_in_tray`, `place_at`, `move_to`, `set_gripper`, `go_home`, `park`
+  (arm upright at `LOOK_Q`), `wait` (let `seconds` of sim time pass, 0–60), `reset_scene` (`groups`: the arms each
+  agent controls), `report_infeasible`, `end_agent`, `run_parallel` (several skills of one agent at the same step),
+  `start_recording`, `save_recording`. Every skill and `get_scene` / `wait` / `report_infeasible` / `end_agent` take
+  `arm` (default `a`). Skills return `{ok, message, error, scene}`; `error` is a failure code
+  (`SkillError` in `sim.py`: `grasp_missed`, `blocked`, `unreachable`, … plus `gate_blocked`, and from the clock
+  `invalid_args`, `unknown_arm`, `group_busy`, `agent_ended`, `reset`).
+- Harness hides `look`, `start_recording`, `save_recording`, `reset_scene`, `end_agent`, `run_parallel` from the model
+  (`HIDDEN_TOOLS`); `park` / `wait` and the `arm` argument are shown only in scenes with several arms. There, skill
+  calls the model issues in one message go out as one `run_parallel`, and the harness calls `end_agent` when the
+  model is done. `HarnessResult.sim_seconds` (eval rows, platform metric `sim_seconds`): the clock when the last call
+  returned — makespan; thinking costs no sim time.
 - Agent config (platform agent versions, `Harness(config=…)`): `mode` picks a preset (`bare` | `verify` | `plan` |
   `closed_loop` | `hierarchical` | `orchestrator` | `code` | `dsh` | `world_model` | `world_model_llm`; all but the first
   three set `harness`), and any axis overrides it: `policy` (`code` | `llm`, world_model only), `planning` (`none` | `upfront`), `verification` (`none` | `end`), `reobserve` (bool: read the
   scene again before accepting "done"), `recovery` (`free` | `guided`: hint per failure code). See `harness.AXES`.
   `executor_model` (a model name) runs the executor loop on a second model; planner, verifier and reflector stay on
   the main one.
-- Env read by the server: `ROBOMCP_SCENE` (`tabletop` | `kitting` | `clutter`; `cell` loads the two-arm sim, but the
-  tools are not arm-aware yet), `ROBOMCP_PERCEPTION` (`oracle` | `seg-depth` |
+- Env read by the server: `ROBOMCP_SCENE` (`tabletop` | `kitting` | `clutter` | `cell`: two arms), `ROBOMCP_PERCEPTION` (`oracle` | `seg-depth` |
   `colour-depth`), `ROBOMCP_DEPTH_NOISE_M`, `ROBOMCP_EXTRINSIC` (`dx,dy,dz,yaw_deg`), `ROBOMCP_LIVE_DIR` (write live
   frames + real-time pacing), `ROBOMCP_SLIP` (failure probability), `ROBOMCP_SLIP_MODE` (`immediate` | `delayed`).
   With a camera, `get_scene` first moves the arm to its look pose; hidden objects are absent from observations.
@@ -219,6 +231,12 @@ API key: `DEEPSEEK_API_KEY` or `GEMINI_API_KEY` in `.env` (gitignored); on macOS
   + `advance(until=…)` run several arms on one clock. A new motion must be a `*_steps` generator, or it cannot run
   alongside another arm. Arm keys: `a` (single-arm scenes, prefix ""), `a` / `b` in the cell (prefixes `a_` / `b_`).
   Multi-arm `observe()` / `truth()` carry `grippers: {key: …}` instead of `gripper`; idle arms park at `LOOK_Q`.
+- Lockstep clock (several arms; protocol in the `server.py` docstring): physics advances only while no agent group
+  is deciding, so a group that never calls freezes everyone until `end_agent`. One call per group at a time
+  (`group_busy`); after `end_agent` only instant calls (`get_scene`, `report_infeasible`), and their step is fixed
+  only once every group has ended. Each episode-log step carries `group`, `start_step`, `end_step` (`calls` for
+  `run_parallel`); with several arms its `poses` / `events` cover everything since the previous record, whichever arm
+  moved. One-arm scenes keep the synchronous path (`Clock._run_alone`): old logs replay bit for bit.
 - MCP SDK v2 exposes tool schemas as `input_schema` (not `inputSchema`).
 - `reset(seed)` seeds the failure-injection RNG; same seed + same actions reproduce the same failures (seed 1 slips on the first placement — used for demos).
 - When changing harness prompts or tools, rerun the eval in both the ideal and the delayed-failure setting and report the numbers as they are.
