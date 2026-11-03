@@ -16,16 +16,16 @@ eval platform (queue, workers, statistics, 3D replay) that measures which harnes
         │                              │                 ▼
         └── experiments = suite × agent version × seeds   server.py  22 tools (tools.py), writes the episode log
                                                           ▼
-                                       primitives/  pick, place, weigh, rake … (one per motion tool)
+                                       robot/primitives/  pick, place, weigh, rake … (one per motion tool)
                                                           ▼
-                                       sim/     IK (mink) → MuJoCo, lockstep clock; top RGB-D camera perception
+                                       robot/sim/  IK (mink) → MuJoCo, lockstep clock; top RGB-D camera perception
                                                 tabletop (3 cubes, tray) | kitting (cubes, can, soap, tote)
                                                 | clutter (kitting + a tall box and an upside-down cup)
 ```
 
 ## What is in here
 
-- **Environment** (`src/robomcp/sim/`, `primitives/`, `tools.py`, `server.py`)
+- **Environment** (`src/robomcp/robot/`: `sim/`, `primitives/`, perception, safety; the MCP boundary `server.py`, `tools.py`)
   - Motion tools (pick, place in the tray, place at x/y, …) return `{ok, message, error, scene}`. Each is carried out
     by a motion primitive: a deterministic controller (IK, approach, grasp, stall check). The model decides which
     tool to call; the geometry stays in code.

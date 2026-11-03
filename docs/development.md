@@ -33,6 +33,9 @@ Active work only; direction and order in `docs/roadmap.md` (details: `scenarios-
       with text lessons on reliability and tokens
 - [ ] `Task` has no perception setting: eval defaults to oracle, so drawer_hidden / deep_bin / restock see hidden
       items; give tasks a required camera mode before LLM evals on the cell
+- [ ] Layer leak: `agent/coordination.py` imports `ARM_BASES` / `ARM_FACING` from `robot/layouts.py`, so the harness
+      knows the cell's geometry from code instead of through MCP. Report arm bases in the scene (or reset result) and
+      read them there; this changes observations, so check old two-arm logs still replay
 - [ ] Coordination: `lens_conflict` and dag check target points only; two arms sweeping across their fronts at once
       still collide (two_orders, up to 90 N)
 - [ ] Multi-arm episode logs: a call returns one step late when another job runs in that tick; `poses` / `events`
