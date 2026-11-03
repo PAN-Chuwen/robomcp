@@ -14,17 +14,21 @@ eval platform (queue, workers, statistics, 3D replay) that measures which harnes
         │              MinIO artifacts │          hierarchical | orchestrator | code | dsh | world_model)
         │                              │                 │  MCP (stdio)
         │                              │                 ▼
-        └── experiments = suite × agent version × seeds   server.py  12 tools, writes the episode log
+        └── experiments = suite × agent version × seeds   server.py  22 tools (tools.py), writes the episode log
                                                           ▼
-                                       sim.py   skills → IK (mink) → MuJoCo; top RGB-D camera perception
+                                       primitives/  pick, place, weigh, rake … (one per motion tool)
+                                                          ▼
+                                       sim/     IK (mink) → MuJoCo, lockstep clock; top RGB-D camera perception
                                                 tabletop (3 cubes, tray) | kitting (cubes, can, soap, tote)
                                                 | clutter (kitting + a tall box and an upside-down cup)
 ```
 
 ## What is in here
 
-- **Environment** (`src/robomcp/sim.py`, `server.py`)
-  - High-level skills (pick, place in the tray, place at x/y) return `{ok, message, error, scene}`.
+- **Environment** (`src/robomcp/sim/`, `primitives/`, `tools.py`, `server.py`)
+  - Motion tools (pick, place in the tray, place at x/y, …) return `{ok, message, error, scene}`. Each is carried out
+    by a motion primitive: a deterministic controller (IK, approach, grasp, stall check). The model decides which
+    tool to call; the geometry stays in code.
   - `error` is a failure code: `grasp_missed`, `blocked`, `unreachable`, `gate_blocked`, and others.
   - Every failure comes from a signal a real arm has:
     - a missed grasp comes from the gripper joint;

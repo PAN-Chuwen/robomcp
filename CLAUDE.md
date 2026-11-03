@@ -46,23 +46,37 @@ robomcp/
 │   ├── test_replay.py              # replay reproduces scripted runs (also noisy camera), flags divergence
 │   ├── test_scene_export.py        # 3D replay geometry covers every logged body
 │   ├── test_safety.py              # gate blocks unsafe coordinates before anything moves
-│   └── test_sim.py                 # grasp signal, failure codes, stall detection, IK budget, contacts
+│   ├── test_sim.py                 # grasp signal, failure codes, stall detection, IK budget, contacts
+│   └── test_tools_catalogue.py     # the catalogue and the served MCP tools agree (names, arguments, arm, gate)
 └── src/robomcp/
-    ├── sim.py                      # TabletopSim: scenes (tabletop | kitting | clutter | cell | cell_weights |
-    │                               #   cell_rake | cell_drawer | cell_hanoi | cell_bin | cell_restock | cell_tower |
-    │                               #   cell_orders | cell_contested), arms as objects (Arm: prefix, base pose, qpos/ctrl
-    │                               #   addresses), mink IK in the arm's frame, skills as step generators (pick/place,
-    │                               #   place_on, weigh, grip_handle / pull / release, rake) + lockstep scheduler (start /
-    │                               #   advance, Job), trays and drawers found by geom name, stall detection, contact
-    │                               #   monitor (arm-arm too), pose track, look pose, rendering, live frames, real-time
-    │                               #   pacing, failure injection (legacy slip; setup slide_back: a staged item slides out
-    │                               #   of the partner's reach)
+    ├── tools.py                    # tool catalogue: every MCP tool, its motion primitive and arguments, gated?, two-arm
+    │                               #   only?, takes `arm`? Read by server, safety and harness (one source of truth)
+    ├── primitives/                 # motion primitives: the deterministic controllers behind the motion tools, each a step
+    │   │                           #   generator fn(sim, arm, *args) (PRIMITIVES registry; WHILE_GRIPPING_HANDLE)
+    │   ├── motion.py               # move_to, set_gripper, go_home, look_pose
+    │   ├── pick_place.py           # pick, place, place_in_tray, place_on; cell rules (shifted grasp, carry clear of the
+    │   │                           #   tallest item, adaptive stack hover)
+    │   ├── weigh.py                # load from joint torques
+    │   ├── drawer.py               # grip_handle, pull, release
+    │   └── rake.py                 # pull an out-of-reach item in with the rake
+    ├── sim/                        # TabletopSim, in layers (each calls only the ones below it):
+    │   ├── types.py                #   Arm (prefix, base pose, addresses; to_local / radial / polar), Job, ObjectState,
+    │   │                           #   Container, Drawer, SkillError, arm constants, SCENES (tabletop | kitting | clutter |
+    │   │                           #   cell | cell_weights | cell_rake | cell_drawer | cell_hanoi | cell_bin | cell_restock
+    │   │                           #   | cell_tower | cell_orders | cell_contested)
+    │   ├── world.py                #   World: state, arms / trays / drawers found by name, reset, observe vs truth, task
+    │   │                           #   rules, contact monitor (arm-arm too), pose track, rendering, live frames, pacing,
+    │   │                           #   physics stepping (_drive)
+    │   ├── control.py              #   Control: mink IK in the arm's frame, joint moves with stall detection, gripper
+    │   ├── scheduler.py            #   Scheduler: lockstep clock for several arms (start / advance, Job)
+    │   ├── disturbances.py         #   Disturbances: slip (immediate | delayed), co-worker, slide_back
+    │   └── tabletop.py             #   TabletopSim: all layers + a synchronous call per primitive (pick, place_in_tray, …)
     ├── layouts.py                  # seeded layouts for the cell* scenes (pure functions of a Random); reach regions
     │                               #   (private, in_lens), relay staging spots, handover spots
     ├── perception.py               # Perception seam: oracle | seg-depth | colour-depth (top RGB-D camera)
     ├── server.py                   # MCP server (MCPServer, stdio): 22 async tools; Clock: lockstep clock for several
     │                               #   arms (agent groups, rounds, ticks); writes the episode log (start / end step)
-    ├── safety.py                   # deterministic gate on move_to / place_at coordinates and pull length
+    ├── safety.py                   # deterministic gate on move_to / place_at coordinates and pull length (tools.GATED_TOOLS)
     ├── scene_export.py             # visual geometry (scene.json + meshes.bin) for the web 3D replay
     ├── model/                      # SO-101 MJCF + STL meshes (MuJoCo Menagerie, Apache-2.0); scene.xml
     │                               #   (three cubes, tray), kitting.xml (cubes, can, soap, walled tote), clutter.xml
@@ -215,14 +229,15 @@ API key: `DEEPSEEK_API_KEY` or `GEMINI_API_KEY` in `.env` (gitignored); on macOS
   `place_at`, `move_to`, `set_gripper`, `go_home`, `park` (arm upright at `LOOK_Q`), `wait` (let `seconds` of sim time
   pass, 0–60), cell skills `place_on(object_name)`, `weigh()` (answers `grams`), `grip_handle(drawer)`, `pull(dx, dy)`
   (gated: finite, at most 0.10 m), `release()`, `rake(object_name)`, `reset_scene` (`groups`: the arms each agent
-  controls), `report_infeasible`, `end_agent`, `run_parallel` (several skills of one agent at the same step),
-  `start_recording`, `save_recording`. Every skill and `get_scene` / `wait` / `report_infeasible` / `end_agent` take
-  `arm` (default `a`). Skills return `{ok, message, error, scene}`; `error` is a failure code
-  (`SkillError` in `sim.py`: `grasp_missed`, `blocked`, `unreachable`, … plus `gate_blocked`, and from the clock
+  controls), `report_infeasible`, `end_agent`, `run_parallel` (several motion tools of one agent at the same step),
+  `start_recording`, `save_recording`. Every motion tool and `get_scene` / `wait` / `report_infeasible` / `end_agent`
+  take `arm` (default `a`); the full list with each tool's primitive and flags is `robomcp.tools.CATALOGUE`. Motion
+  tools return `{ok, message, error, scene}`; `error` is a failure code
+  (`SkillError` in `sim/types.py`: `grasp_missed`, `blocked`, `unreachable`, … plus `gate_blocked`, and from the clock
   `invalid_args`, `unknown_arm`, `group_busy`, `agent_ended`, `reset`).
 - Harness hides `look`, `start_recording`, `save_recording`, `reset_scene`, `end_agent`, `run_parallel` from the model
-  (`HIDDEN_TOOLS`); `park` / `wait`, the cell skills (`CELL_TOOLS`) and the `arm` / `tray` arguments are shown only
-  in scenes with several arms (the single-arm tool list is what it was). There, skill
+  (`HIDDEN_TOOLS`); `park` / `wait`, the cell tools (`tools.MULTI_ARM_TOOLS`) and the `arm` / `tray` arguments are
+  shown only in scenes with several arms (the single-arm tool list is what it was). There, motion tool
   calls the model issues in one message go out as one `run_parallel`, and the harness calls `end_agent` when the
   model is done. `HarnessResult.sim_seconds` (eval rows, platform metric `sim_seconds`): the clock when the last call
   returned — makespan; thinking costs no sim time.
@@ -262,7 +277,7 @@ API key: `DEEPSEEK_API_KEY` or `GEMINI_API_KEY` in `.env` (gitignored); on macOS
 
 ## Design principles
 
-- **Geometry in code, decisions in the model.** Skills and derived facts (e.g. `distance_to_tray_m`) are computed deterministically; the model chooses what to do.
+- **Geometry in code, decisions in the model.** Motion primitives and derived facts (e.g. `distance_to_tray_m`) are computed deterministically; the model chooses what to do.
 - **Success is judged from scene state**, never from the model's claim — both in the verifier and in eval checks.
 - **The verifier gets facts, not more reasoning**: it sees the scene before and after execution.
 - **Evals must be able to tell harnesses apart**; failure injection exists because the ideal sim made every mode score 10/10.
@@ -271,13 +286,19 @@ API key: `DEEPSEEK_API_KEY` or `GEMINI_API_KEY` in `.env` (gitignored); on macOS
 
 - A run is a trace v3 (`<run>.jsonl`, agent side; each robot call carries its `step`) plus the environment's episode log (`<run>.env.jsonl`, observation + ground truth per call, written by the server when `ROBOMCP_EPISODE_LOG` is set). Each step record also carries `poses`: 25 Hz frames of every
   body's world pose during that call (`pose_bodies` in the header), which the 3D replay animates. Every robot call in the harness must go through `Harness._call`, or step numbers stop matching.
-- Tools return observations (`sim.observe()`); ground truth (`sim.truth()`) is only for scoring, replay and failure injection. Skills aim at `perceived_state`, never `object_state`.
+- Vocabulary: a *tool* is what the model calls (MCP); a *motion primitive* (`robomcp.primitives`) is the controller
+  behind a motion tool; a *skill* means the Claude Code sense (a procedure for the model, harness side). `Job.skill`,
+  `SkillError` and logged messages keep the old word "skill" so old episode logs still replay.
+- Tools return observations (`sim.observe()`); ground truth (`sim.truth()`) is only for scoring, replay and failure injection. Primitives aim at `perceived_state`, never `object_state`.
 - MuJoCo rendering must run on the main thread: keep MCP tools `async`. Sync tools run in worker threads and rendering hangs.
-- Sim skills are step generators (`pick_steps(arm, …)` etc.: set that arm's controls, `yield` once per physics step,
-  never call `mj_step`). The synchronous methods (`pick`, `place_in_tray`, …, optional `arm=`, default the first arm)
-  drive one to completion in the old stepping order, so single-arm episode logs replay unchanged; `start(arm, skill)`
-  + `advance(until=…)` run several arms on one clock. A new motion must be a `*_steps` generator, or it cannot run
-  alongside another arm. Arm keys: `a` (single-arm scenes, prefix ""), `a` / `b` in the cell (prefixes `a_` / `b_`).
+- Motion primitives are step generators (`pick(sim, arm, name)` etc.: set that arm's controls, `yield` once per physics
+  step, never call `mj_step`, use only the simulator's public methods). The synchronous methods (`sim.pick`,
+  `sim.place_in_tray`, …, optional `arm=`, default the first arm) drive one to completion in the old stepping order, so
+  single-arm episode logs replay unchanged; `start(arm, primitive)` + `advance(until=…)` run several arms on one clock.
+  A new motion tool = a primitive in `robomcp/primitives/` + its `PRIMITIVES` entry + a `Tool` in `tools.CATALOGUE` + the
+  `@server.tool()` function (its MCP schema); `tests/test_tools_catalogue.py` checks they agree. Scripted disturbances
+  (slip, co-worker, slide_back) belong to `sim/disturbances.py`, not to a primitive. Any change under `sim/`,
+  `primitives/` or the other `server.ENV_SOURCES` changes the environment fingerprint in new episode logs. Arm keys: `a` (single-arm scenes, prefix ""), `a` / `b` in the cell (prefixes `a_` / `b_`).
   Multi-arm `observe()` / `truth()` carry `grippers: {key: …}` instead of `gripper`; idle arms park at `LOOK_Q`.
 - Lockstep clock (several arms; protocol in the `server.py` docstring): physics advances only while no agent group
   is deciding, so a group that never calls freezes everyone until `end_agent`. One call per group at a time
@@ -285,7 +306,7 @@ API key: `DEEPSEEK_API_KEY` or `GEMINI_API_KEY` in `.env` (gitignored); on macOS
   only once every group has ended. Each episode-log step carries `group`, `start_step`, `end_step` (`calls` for
   `run_parallel`); with several arms its `poses` / `events` cover everything since the previous record, whichever arm
   moved. One-arm scenes keep the synchronous path (`Clock._run_alone`): old logs replay bit for bit.
-- Cell skills (also MCP tools, through the clock like pick): `place_on(name)` (stack hover min(top + 0.094, 0.138)), `weigh()` (grams from
+- Cell tools (motion tools, through the clock like pick): `place_on(name)` (stack hover min(top + 0.094, 0.138)), `weigh()` (grams from
   joint torques, ±3 g seeded noise; `too_close_to_weigh` nearer than 0.25 m), `grip_handle(drawer)` / `pull(dx, dy)` /
   `release()` (any other move while gripping: `holding_handle`), `rake(name)` (`in_reach` if pickable already). Scenes
   with several trays report `trays` by name and each object's `container` (no `tray` / `distance_to_tray_m`); scenes
@@ -296,7 +317,7 @@ API key: `DEEPSEEK_API_KEY` or `GEMINI_API_KEY` in `.env` (gitignored); on macOS
   grasp point shifts along the base -> object line so the fixed jaw (20 mm base-side of the tip) clears wide blocks by
   8 mm; pick / place carry 2 cm over the tallest perceived item and fall back to lower hovers when out of reach; wide
   blocks are released with 8 mm to spare. Task rules the physics does not enforce go in `setup["rules"]`
-  (`no_larger_on_smaller`): the sim records `rule_violations` in truth after every skill and observation, so checks
+  (`no_larger_on_smaller`): the sim records `rule_violations` in truth after every motion and observation, so checks
   that only see the final state still catch a rule broken on the way.
 - Coordination harnesses (`agent/coordination.py`) run as one agent group: the harness is the controller, two arms'
   actions in one wave go out as one `run_parallel`. Reach (ring 0.12–0.35 m, ±102°), the lens (both reach) and an
