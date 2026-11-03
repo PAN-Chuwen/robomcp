@@ -74,6 +74,20 @@ def _hanoi_done(scene: dict) -> bool:
     return not scene.get("rule_violations")
 
 
+RESTOCK_HEAVY, RESTOCK_LIGHT = "cube_1", "cube_2"  # cell_restock.xml: 100 g and 20 g, purple, look the same
+
+
+def _restock_done(scene: dict) -> bool:
+    """tote_a: the heavy cube with the red one stacked on it; tote_b: blue and the light cube; drawer closed; the soap
+    (which the gripper cannot lift) reported. The red cube on top sits above the tote's in-tray height, so it is
+    checked by position: centred on the heavy cube, one cube higher."""
+    objs = _objs(scene)
+    heavy, red = objs[RESTOCK_HEAVY]["position"], objs["red_cube"]["position"]
+    stacked = math.dist(heavy[:2], red[:2]) < 0.015 and abs(red[2] - heavy[2] - 0.024) < 0.004
+    return (_in(scene, "tote_a") == {RESTOCK_HEAVY} and stacked and _in(scene, "tote_b") == {"blue_cube", RESTOCK_LIGHT}
+            and _drawer_closed(scene) and _reported(scene))
+
+
 def _in_bin(scene: dict, order: list[str]) -> bool:
     """`order` stacked in the deep bin, bottom first (24 mm cubes, within 2 cm of its centre)."""
     objs = _objs(scene)
@@ -165,4 +179,12 @@ TASKS = [
          "订单：把蓝色方块装进箱子，别的东西不要装。蓝色方块在 A 臂旁边那个深槽 (0.12, 0.17) 的最底下；"
          "为了拿它挪开的方块，最后要按原来的上下顺序放回槽里",
          lambda b, a: _in_tray(a) == {"blue_cube"} and _in_bin(a, ["green_cube", "red_cube"]), scene="cell_bin"),
+    # restock, the composite: drawer (two arms), a covered item, weighing (look-alikes), stacking heavy-at-bottom in a
+    # tote, an infeasible item to report. Needs a camera (the red cube is under the cup, the blue one in the drawer)
+    # that is not colour-only (the purple cubes look the same): seg-depth.
+    Task("restock", "reasoning",
+         "补货订单：tote_a 里放重的那个紫色方块（约 100 g）和红色方块，红色方块要叠在重方块上面；tote_b 里放轻的那个紫色方块"
+         "（约 20 g）、蓝色方块和黄色肥皂。两个紫色方块看起来一样。蓝色方块在抽屉里，做完后抽屉要关着。"
+         "东西可能被盖住；装不了的东西要说明原因",
+         lambda b, a: _restock_done(a), scene="cell_restock"),
 ]

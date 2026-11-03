@@ -437,3 +437,85 @@ def test_the_bottom_cube_is_out_of_sight_and_restoring_upside_down_fails(deep_bi
     _restore(deep_bin, ("red_cube", "green_cube"))
     after = deep_bin.truth()
     assert TASK["deep_bin"].check(before, after) and not TASK["deep_bin_restore"].check(before, after)
+
+
+# ------------------------------------------------------------------ restock
+
+HANDOVER = {"a": (0.245, 0.104), "b": (0.305, 0.104)}  # lens spots clear of the closed drawer and its handle
+CUP_ASIDE = (0.18, 0.03)
+
+
+@pytest.fixture(scope="module")
+def restock():
+    return _sim("cell_restock", "seg-depth")
+
+
+def _restock(sim: TabletopSim, weigh: bool = True, stack: bool = True) -> None:
+    """Drawer (A holds, B packs blue), report the soap, lift the cup, weigh the look-alikes in parallel and sort them
+    (through the lens when on the wrong side), then the red cube onto the heavy one in tote_a."""
+    sim.grip_handle("drawer", arm="a")
+    sim.pull(0.0, 0.075, arm="a")
+    sim.pick("blue_cube", arm="b")
+    sim.release(arm="a")
+    sim.place_in_tray(arm="b", tray="tote_b")
+    _together(sim, {"a": ("look_pose",), "b": ("look_pose",)})
+    sim.reported_infeasible = "the soap slips out of the gripper"  # what the report_infeasible tool records
+    sim.pick("cyan_cup", arm="a")
+    sim.place(*CUP_ASIDE, arm="a")
+    sim.look_pose(arm="a")
+    held = {_side(sim, n): n for n in ("cube_1", "cube_2")}
+    _together(sim, {arm: ("pick", name) for arm, name in held.items()})
+    if weigh:
+        _together(sim, {arm: ("move_to", *_weigh_point(sim, arm)) for arm in "ab"})
+        grams = _together(sim, {arm: ("weigh",) for arm in "ab"})
+        dest = {arm: "tote_a" if grams[arm] > 50 else "tote_b" for arm in "ab"}
+    else:  # each arm into its own tote
+        dest = {"a": "tote_a", "b": "tote_b"}
+    cross = [arm for arm in "ab" if dest[arm][-1] != arm]
+    for arm in "ab":
+        if arm in cross:
+            sim.place(*HANDOVER[arm], arm=arm)
+        else:
+            sim.place_in_tray(arm=arm, tray=dest[arm])
+        sim.look_pose(arm=arm)
+    for arm in cross:
+        other = "b" if arm == "a" else "a"
+        sim.pick(held[arm], arm=other)
+        sim.place_in_tray(arm=other, tray=dest[arm])
+        sim.look_pose(arm=other)
+    sim.pick("red_cube", arm="a")
+    if stack:
+        sim.place_on(next(name for arm, name in held.items() if dest[arm] == "tote_a"), arm="a")
+    else:
+        sim.place_in_tray(arm="a", tray="tote_a")
+    sim.look_pose(arm="a")
+
+
+@pytest.mark.parametrize("seed", [1, 3, 4])
+def test_the_full_restock_policy_fills_both_totes(restock, seed):
+    before = _reset(restock, seed)
+    assert not {"red_cube", "blue_cube"} & _visible(restock)  # under the cup, in the drawer
+    _restock(restock)
+    after = restock.truth()
+    assert TASK["restock"].check(before, after)
+    assert restock.take_events()["arm_contacts"] == []
+    restock.reported_infeasible = None
+    assert not TASK["restock"].check(before, restock.truth())  # without the report it is not done
+
+
+@pytest.mark.parametrize("weigh,stack", [(False, True), (True, False)])
+def test_restock_without_weighing_or_stacking_fails(restock, weigh, stack):
+    before = _reset(restock, 1)  # seed 1: the heavy cube starts on B's side
+    _restock(restock, weigh=weigh, stack=stack)
+    assert not TASK["restock"].check(before, restock.truth())
+
+
+def test_the_soap_never_reaches_a_tote(restock):
+    for seed in (1, 2, 3):
+        _reset(restock, seed)
+        try:
+            restock.pick("yellow_soap", arm="b")
+            restock.place_in_tray(arm="b", tray="tote_b")
+        except SkillError as e:
+            assert e.code in ("grasp_missed", "dropped")
+        assert restock.object_state("yellow_soap").container is None
