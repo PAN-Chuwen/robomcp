@@ -153,19 +153,19 @@ ORDER_HANDOVER = {"a": (0.245, 0.052), "b": (0.305, -0.052)}
 HANDOVER_CLEAR_M = 0.07
 
 
-def _from(arm: str, p: tuple[float, float]) -> tuple[float, float]:
+def _from(arm: str, p: tuple[float, ...]) -> tuple[float, float]:
     """Distance and bearing (rad, 0..pi from the arm's facing) of p from an arm's base."""
     bx, by = ARM_BASES[arm]
     d = math.atan2(p[1] - by, p[0] - bx) - ARM_FACING[arm]
-    return math.dist(p, (bx, by)), abs(math.atan2(math.sin(d), math.cos(d)))
+    return math.dist(p[:2], (bx, by)), abs(math.atan2(math.sin(d), math.cos(d)))
 
 
-def private(arm: str, p: tuple[float, float]) -> bool:
+def private(arm: str, p: tuple[float, ...]) -> bool:
     r, bearing = _from(arm, p)
     return OWN_R[0] <= r <= OWN_R[1] and bearing <= MAX_BEARING and _from("b" if arm == "a" else "a", p)[0] >= OTHER_MIN_R
 
 
-def in_lens(p: tuple[float, float]) -> bool:
+def in_lens(p: tuple[float, ...]) -> bool:
     return all(OWN_R[0] <= _from(k, p)[0] <= 0.32 for k in ARM_BASES)
 
 

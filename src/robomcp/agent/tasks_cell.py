@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import math
+from itertools import pairwise
 
 from robomcp.agent.tasks import Task, _in, _in_tray, _objs, _reported
 from robomcp.layouts import BUILD_SPOT
@@ -38,7 +39,7 @@ def tower_built(scene: dict) -> bool:
         return False
     if any(math.dist(p[:2], pos[0][:2]) > TOWER_AXIS_M for p in pos[1:]):
         return False
-    return all(0.75 * CUBE_M <= hi[2] - lo[2] <= 1.25 * CUBE_M for lo, hi in zip(pos, pos[1:]))
+    return all(0.75 * CUBE_M <= hi[2] - lo[2] <= 1.25 * CUBE_M for lo, hi in pairwise(pos))
 
 
 def orders_packed(scene: dict) -> bool:

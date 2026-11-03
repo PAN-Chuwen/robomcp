@@ -11,8 +11,16 @@ import math
 import pytest
 
 from robomcp.agent.tasks import TASKS
-from robomcp.layouts import (BUILD_SPOT, ORDER_HANDOVER, ORDER_TOTES, RELAY_SPOTS, TOTE_RELAY, in_lens, private,
-                              scene_layout)
+from robomcp.layouts import (
+    BUILD_SPOT,
+    ORDER_HANDOVER,
+    ORDER_TOTES,
+    RELAY_SPOTS,
+    TOTE_RELAY,
+    in_lens,
+    private,
+    scene_layout,
+)
 from robomcp.perception import make_perception
 from robomcp.sim import SkillError, TabletopSim
 
@@ -88,15 +96,21 @@ def _contacts(sim: TabletopSim) -> list:
 # ------------------------------------------------------------------------------------------------ layouts
 
 
+def _layout(scene: str, seed: int) -> dict:
+    lay = scene_layout(scene, seed)
+    assert lay is not None, scene
+    return lay
+
+
 @pytest.mark.parametrize("seed", range(20))
 def test_layouts_keep_items_where_the_scenario_needs_them(seed):
-    relay = scene_layout("cell", seed)
+    relay = _layout("cell", seed)
     assert all(private("a", p[:2]) and math.dist(p[:2], TOTE_RELAY) > 0.1 for p in relay.values())
     for scene in ("cell_tower", "cell_contested"):
-        lay = scene_layout(scene, seed)
+        lay = _layout(scene, seed)
         assert private("a", lay["red_cube"][:2]) and private("a", lay["green_cube"][:2])
         assert private("b", lay["blue_cube"][:2]) and private("b", lay["yellow_cube"][:2])
-    orders = scene_layout("cell_orders", seed)
+    orders = _layout("cell_orders", seed)
     assert private("b", orders["red_cube"][:2]) and private("a", orders["green_cube"][:2])
     assert in_lens(orders["orange_can"][:2]) and in_lens(orders["yellow_soap"][:2])
     for lay in (relay, orders):
