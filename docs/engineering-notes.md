@@ -1099,6 +1099,22 @@ sim worker 每个 episode 一个进程，环境通过 MCP 对外，外部 agent 
 - **最后的方案**: `ff2e511`：`robot/`（sim、model、primitives、perception、safety、layouts）在 MCP 以下；`server.py` + `tools.py` 是边界；`agent/` 只剩 llm、harness、architectures、coordination、memory；`eval/` 放 tasks、tasks_cell、replay、scene_export；`apps/` 放 cli、console。纯移动加改 import 路径（git 识别为改名），入口 `robomcp-agent = robomcp.apps.cli:main`，网页 `gen:model` 改成 `robomcp.eval.scene_export`，环境指纹覆盖 `robot/**` 和边界。越界那处记入 docs/development.md，没有在这次修：要在场景里报告底座位置，会改变观测，得先确认旧的双臂日志还能回放。`e44e384`：CLAUDE.md、README。
 - **数据**: main 上已有的 288 个测试，物理哈希（每个 `mj_step` 后的 qpos + qvel）逐个相同；`tests/` 292 个、平台 100 个全部通过；`robomcp-agent --help` 和每个模块单独 import 都正常。
 
+### 51. server.py 拆成 server/ 包：三个模块全局变量收进一个 Env
+- **我的问题**: "为什么tools.py 没有单独搞出来啊 感觉还是很怪"；"server.py 需要decouple"
+- **一开始的方案**: 上一步分层后，MCP 边界还是顶层两个散文件：`server.py`（约 700 行）和 `tools.py`。
+- **遇到的问题**: `server.py` 干五件事：MCP 工具函数、锁步时钟（Clock）、episode log、环境指纹、单臂场景的随机摆放。它们都读模块级全局变量 `sim`、`clock`、`episode`，所以拆不开；测试和回放只能靠给模块属性赋值来换仿真（`server.sim = ...`，测试里 40 多处）。另外 `robot/safety.py` 从工具目录 import 了 `GATED_TOOLS`：机器人一侧反过来依赖了上面的边界。
+- **考虑过的方案**: 只把文件挪进包、全局变量留着：拆开以后各文件之间要互相 import 全局变量，测试的赋值也会失效（赋给包对象的属性，不会改到子模块里的变量）。用 dataclass 存配置、每次调用传参：要改所有工具函数的签名，而工具函数的签名就是模型看到的 MCP schema，不能动。
+- **最后的方案**: `202a196`：`server/env.py` 的 `Env` 把仿真、时钟、日志收成一个对象；`server/clock.py` 的 `Clock(env)` 和 `server/episode_log.py` 的 `EpisodeLog(path, sim)` 都通过它拿状态；`server/app.py` 只剩 MCP 工具函数，每个一行交给时钟；`server/tools.py` 是目录，`server/__init__.py` 什么都不 import，所以 harness 读目录不会启动仿真。测试和回放改成换 `env.sim` / `env.clock` / `env.episode`。安全闸自己定义要检查哪些工具，目录去掉 `gated` 字段。`6b82f87`：单臂场景的摆放函数原样搬进 `robot/layouts.py`，`reset_layout` 一个入口。入口改为 `robomcp-server = robomcp.server.app:main`，`python -m robomcp.server` 照常可用。
+- **数据**: main 上已有的 288 个测试物理哈希逐个相同；`tests/` 292 个、平台 100 个通过；122 条旧 trace 在 main 和重构后回放结果逐条一致。
+
+### 52. 双臂 harness 不认识五个新工具：手抄的工具清单漂移了
+- **我的问题**: "spawn agents to review code"；"especially one file has clustered features(like server.py)"
+- **一开始的方案**: 第 47 条把 weigh、grip_handle、pull、release、rake 接成 MCP 工具，第 49 条又加了工具目录，以为工具清单只剩一处。
+- **遇到的问题**: 三个只读审查 agent 中的一个发现 `agent/coordination.py:39` 还有一份手抄的 `MOVE_TOOLS`，没有这五个工具。`check_action`（:123）对它们回"没有技能"，dialog 直接拒绝，dag 的 `_graph` 丢掉这些节点，提示词里列的工具也没有它们。所以 central_critique、dialog、dag 解不了称重、抽屉、耙子三类双臂任务。测试没发现，因为脚本化的协调测试只用了 pick / place 类工具。
+- **考虑过的方案**: 把五个名字补进手抄清单：下次加工具还会漏。让这些规划者看 MCP schema：它们是输出 JSON 的单次调用，不走函数调用，看不到 schema。
+- **最后的方案**: `d365507`：`MOVE_TOOLS` 由目录生成（`MOTION_TOOLS` + wait）；三个提示词里的工具清单也由目录生成，并带上参数名（`grip_handle(drawer)`、`pull(dx, dy)` 等）；`grip_handle` 的目标点取场景里的把手位置，所以够不够得到也会检查；rake 本来就是去够环外的东西，不做可达检查。新测试要求服务器的每个动作工具都在 `MOVE_TOOLS` 里。
+- **数据**: 修之前，`check_action("a", "weigh", ...)` 返回"没有技能 'weigh'"；修之后五个工具都通过，`b` 去抓 a 那边的把手会被判"够不到"。`tests/test_coordination.py`、`tests/test_cell_tasks_mcp.py` 76 个通过。协调 harness 的提示词变了，它们还没用真实模型评测过，所以没有旧分数需要作废。
+
 ## 面试可能问到的
 
 - **为什么不让 LLM 直接控制关节？** 见第 1 条。分层（System 2 规划 + System 1 执行）也是业界主流（Gemini Robotics-ER + VLA、π0.5、GR00T N1）。
