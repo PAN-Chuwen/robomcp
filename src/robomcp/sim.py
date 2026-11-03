@@ -55,7 +55,10 @@ RELEASE_GAP = 0.003
 TRAY_SLOTS = [(0.45, 0.45), (-0.45, -0.45), (0.45, -0.45), (-0.45, 0.45)]
 SCENES = {"tabletop": "scene.xml", "kitting": "kitting.xml", "clutter": "clutter.xml", "cell": "cell.xml"}
 # Skills the lockstep scheduler can start (TabletopSim.start): each has a `<name>_steps` generator.
-SKILLS = {"pick", "place", "place_in_tray", "move_to", "set_gripper", "go_home", "look_pose"}
+SKILLS = {"pick", "place", "place_in_tray", "move_to", "set_gripper", "go_home", "look_pose",
+          "grip_handle", "pull", "release"}
+# What an arm gripping a drawer handle may still do; anything else would drag the drawer (SkillError holding_handle).
+HANDLE_SKILLS = {"pull", "release", "set_gripper", "grip_handle"}
 POSE_EVERY = 8  # physics steps between pose frames: 25 Hz at the 5 ms timestep
 # A joint that ends a move this far from its target was stopped by something. Free moves end within
 # 0.0007 rad, scraping a wall 0.0023 rad, a blocked approach 0.22-0.44 rad short.
@@ -63,6 +66,16 @@ TRACKING_LIMIT_RAD = 0.02
 # Largest IK position residual a skill accepts: the grasp succeeds within ~6 mm of the cube centre.
 IK_MAX_RESIDUAL_M = 0.004
 
+# Drawers (docs/multi-arm-plan.md scenario 3; probes artic/probe_drawer_open.py, probe_drawer_collab.py). The jaws
+# meet ~12.5 mm base-side of the tip site, so the tip aims 7.5 mm past the post, closes, and then relaxes its command
+# onto the pose the grasp left it in (otherwise it keeps fighting the fixed handle). Pulls move the grasp centre along
+# a straight line in waypoints of ~2 cm / 0.5 s (7.5 cm in 4). Letting go = open AND lift above the post: opening alone
+# still hooked it (drawer held at 5.9-7.1 cm).
+HANDLE_GRIP_Z = 0.035
+HANDLE_AIM_M = 0.0075
+JAW_CENTRE_M = 0.0125
+PULL_STEP_M, PULL_STEP_S = 0.019, 0.5
+RELEASE_LIFT_Z = (0.10, 0.09, 0.08)
 
 
 @dataclass
@@ -72,6 +85,17 @@ class ObjectState:
     in_tray: bool  # in a tray or tote (any of them, in scenes with several)
     lifted: bool
     container: str | None = None  # which tray or tote; reported only in scenes with more than one
+
+
+@dataclass
+class Drawer:
+    """A body on a slide joint with a geom named `<body>_handle` (the post an arm grips)."""
+
+    name: str
+    qadr: int  # slide joint qpos address: how far open (m)
+    handle: int  # handle geom id
+    axis: np.ndarray  # world direction it opens in (unit, horizontal)
+    travel: float  # fully open (m)
 
 
 @dataclass
@@ -91,6 +115,7 @@ class SkillError(RuntimeError):
     unknown_object, not_detected, already_holding, not_holding, grasp_missed, dropped,
     tray_full, unreachable (no IK solution within IK_MAX_RESIDUAL_M), blocked (the arm stalled),
     arm_busy (a skill was started on an arm that is still running one), unknown_arm.
+    Drawers: holding_handle (any move but pull / release while the arm grips a handle: release first).
     """
 
     def __init__(self, message: str, code: str):
@@ -118,6 +143,7 @@ class Arm:
     site: int  # gripperframe site id
     bodies: set[int]  # base and everything below it (contact monitor, camera self-filter)
     touch_ok: str | None = None  # the object this arm's current skill grasps or carries (not a contact to report)
+    handle: str | None = None  # the drawer whose handle this arm grips (grip_handle .. release)
 
     def to_local(self, p: np.ndarray) -> np.ndarray:
         """World point → this arm's base frame."""
@@ -169,6 +195,7 @@ class TabletopSim:
         # Trays / totes: inner half-width, floor top and wall top, from their geoms. The primary one ("tray", or the
         # first) is what place_in_tray uses by default and what single-container scenes report as `tray`.
         self.containers = self._find_containers()
+        self.drawers = self._find_drawers()
         primary = self.containers.get(TRAY_NAME) or next(iter(self.containers.values()))
         self.tray_name = primary.name
         self.tray_half, self.tray_floor_z, self.tray_wall_z = primary.half, primary.floor_z, primary.wall_z
@@ -258,6 +285,31 @@ class TabletopSim:
             raise ValueError(f"scene {self.scene!r} has no tray (a body with a geom named <body>_floor)")
         return found
 
+    def _find_drawers(self) -> dict[str, Drawer]:
+        m, found = self.model, {}
+        mujoco.mj_kinematics(m, self.data)
+        for j in range(m.njnt):
+            if m.jnt_type[j] != mujoco.mjtJoint.mjJNT_SLIDE:
+                continue
+            body = int(m.jnt_bodyid[j])
+            name = m.body(body).name
+            handle = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, f"{name}_handle")
+            if handle < 0:
+                continue
+            axis = self.data.xmat[body].reshape(3, 3) @ m.jnt_axis[j]
+            found[name] = Drawer(name, int(m.jnt_qposadr[j]), handle, axis / np.linalg.norm(axis),
+                                 float(m.jnt_range[j][1]))
+        return found
+
+    def drawer_state(self, name: str) -> dict:
+        """How far a drawer is open and where its handle is. Fixtures like drawers and totes are taken as known
+        exactly (a calibrated cell), unlike the items on the table, which go through perception."""
+        d = self.drawers[name]
+        return {"handle": tuple(round(float(v), 4) for v in self.data.geom_xpos[d.handle]),
+                "open_m": round(float(self.data.qpos[d.qadr]), 4),
+                "opens_toward": tuple(round(float(v), 3) for v in d.axis[:2]),
+                "travel_m": round(d.travel, 3)}
+
     def _arm(self, arm: str | Arm | None = None) -> Arm:
         """None → the first arm (the only one in single-arm scenes)."""
         if isinstance(arm, Arm):
@@ -287,7 +339,7 @@ class TabletopSim:
         # placements blocked, arm-arm contact up to 27 N); at LOOK_Q 20 / 20 (docs/multi-arm-plan.md).
         park = HOME_Q if len(self.arms) == 1 else LOOK_Q
         for arm in self.arms.values():
-            arm.touch_ok = None
+            arm.touch_ok = arm.handle = None
             self.data.qpos[arm.qadr] = park
             self.data.qpos[arm.grip_qadr] = GRIPPER_OPEN
             self.data.ctrl[arm.ctrl] = park
@@ -380,7 +432,7 @@ class TabletopSim:
         """Single-arm scenes: one `gripper` entry, as always. Multi-arm scenes: `grippers` by arm key and no
         `gripper`, so nothing written for one arm silently reads arm "a" as the gripper. Likewise one container is
         `tray` (and each object's `distance_to_tray_m`); several are `trays` by name, and each object names its
-        `container`."""
+        `container`. Scenes with drawers add `drawers` (handle position, how far open, which way it opens)."""
         objects = [vars(s) for s in states]
         grippers = {k: {"position": tuple(round(float(v), 4) for v in self.tip_position(a)),
                         "opening": round(float(self.data.qpos[a.grip_qadr]), 3),
@@ -400,6 +452,8 @@ class TabletopSim:
             scene = {"objects": objects, "tray": box(self.containers[self.tray_name])}
         else:
             scene = {"objects": objects, "trays": {n: box(c) for n, c in self.containers.items()}}
+        if self.drawers:
+            scene["drawers"] = {n: self.drawer_state(n) for n in self.drawers}
         if len(grippers) == 1:
             scene["gripper"] = next(iter(grippers.values()))
         else:
@@ -496,6 +550,11 @@ class TabletopSim:
     def _run_skill(self, arm: Arm, skill: str, steps: Steps) -> Any:
         """A synchronous skill call. While other arms are moving under the scheduler it joins them on the shared
         clock (and waits for this skill only); otherwise it runs alone."""
+        try:
+            self._check_handle(arm, skill)
+        except SkillError:
+            steps.close()
+            raise
         if self._jobs:
             job = self._add_job(arm, skill, (), steps)
             self.advance(until=job)
@@ -529,7 +588,14 @@ class TabletopSim:
         make = getattr(self, f"{skill}_steps", None) if skill in SKILLS else None
         if make is None:
             raise ValueError(f"unknown skill {skill!r}: {sorted(SKILLS)}")
+        self._check_handle(a, skill)
         return self._add_job(a, skill, args, make(a, *args, **kwargs))
+
+    @staticmethod
+    def _check_handle(arm: Arm, skill: str) -> None:
+        if arm.handle and skill not in HANDLE_SKILLS:
+            raise SkillError(f"arm {arm.key} is gripping the {arm.handle} handle: {skill} would drag it; release it "
+                             "first (or pull)", "holding_handle")
 
     def _add_job(self, arm: Arm, skill: str, args: tuple, steps: Steps) -> Job:
         busy = next((j for j in self._jobs if j.arm == arm.key), None)
@@ -856,6 +922,83 @@ class TabletopSim:
     def place_in_tray(self, arm: str | None = None, tray: str | None = None) -> None:
         a = self._arm(arm)
         self._run_skill(a, "place_in_tray", self.place_in_tray_steps(a, tray))
+
+    # ---------------------------------------------------------------- drawers
+
+    def _radial(self, arm: Arm, p: np.ndarray) -> np.ndarray:
+        """Horizontal unit vector from the arm's base towards p (world)."""
+        v = np.array([p[0] - arm.base[0], p[1] - arm.base[1], 0.0])
+        return v / np.linalg.norm(v)
+
+    def grip_handle_steps(self, arm: Arm, name: str) -> Steps:
+        """Close the jaws on a drawer's handle post and hold it."""
+        if name not in self.drawers:
+            raise SkillError(f"unknown drawer {name!r}, drawers: {sorted(self.drawers)}", "unknown_object")
+        if self.gripper_holding(arm):
+            raise SkillError("gripper is already holding something; put it down first", "already_holding")
+        post = self.data.geom_xpos[self.drawers[name].handle].copy()
+        post[2] = HANDLE_GRIP_Z
+        aim = post + HANDLE_AIM_M * self._radial(arm, post)
+        arm.touch_ok = name
+        yield from self.set_gripper_steps(arm, True, opening=GRIPPER_RELEASE)
+        yield from self.move_to_steps(arm, *(aim + [0, 0, 0.06]))
+        yield from self.move_to_steps(arm, *aim, duration=0.8)
+        yield from self.set_gripper_steps(arm, False)
+        self.data.ctrl[arm.ctrl] = self.data.qpos[arm.qadr]  # comply: hold where the grasp left the arm
+        yield from self._settle_steps(40)
+        if not self.gripper_holding(arm):
+            arm.touch_ok = None
+            raise SkillError(f"grasp missed: the jaws closed fully at the {name} handle", "grasp_missed")
+        arm.handle = name
+        return True
+
+    def grip_handle(self, name: str, arm: str | None = None) -> bool:
+        a = self._arm(arm)
+        return self._run_skill(a, "grip_handle", self.grip_handle_steps(a, name))
+
+    def pull_steps(self, arm: Arm, dx: float, dy: float) -> Steps:
+        """Move the gripped handle (dx, dy) metres in a straight line (world frame), in short waypoints."""
+        if arm.handle is None:
+            raise SkillError("pull needs a gripped handle; grip_handle first", "not_holding")
+        if not self.gripper_holding(arm):
+            raise SkillError(f"the {arm.handle} handle slipped out of the jaws", "dropped")
+        start = self.data.geom_xpos[self.drawers[arm.handle].handle].copy()
+        start[2] = HANDLE_GRIP_Z
+        d = np.array([dx, dy, 0.0])
+        n = max(int(np.ceil(np.linalg.norm(d) / PULL_STEP_M)), 1)
+        for i in range(1, n + 1):
+            g = start + d * i / n
+            # stalling (pulling past the end stop, against the cabinet) leaves the arm holding where it stopped
+            yield from self.move_to_steps(arm, *(g + JAW_CENTRE_M * self._radial(arm, g)), duration=PULL_STEP_S,
+                                          retract=False)
+        return True
+
+    def pull(self, dx: float, dy: float, arm: str | None = None) -> bool:
+        a = self._arm(arm)
+        return self._run_skill(a, "pull", self.pull_steps(a, dx, dy))
+
+    def release_steps(self, arm: Arm) -> Steps:
+        """Let go of the gripped handle: open, then lift the jaws clear above the post (a spring drawer shuts)."""
+        if arm.handle is None:
+            raise SkillError("release lets go of a gripped drawer handle; use place to put an object down",
+                             "not_holding")
+        self.data.ctrl[arm.grip_ctrl] = GRIPPER_RELEASE
+        yield from self._settle_steps(20)
+        tip = self.tip_position(arm)
+        arm.handle = None
+        for z in RELEASE_LIFT_Z:  # straight up; lower if the highest is out of reach here
+            try:
+                self.solve_ik([tip[0], tip[1], z], arm=arm)
+            except SkillError:
+                continue
+            yield from self.move_to_steps(arm, tip[0], tip[1], z, duration=0.5)
+            break
+        arm.touch_ok = None
+        return True
+
+    def release(self, arm: str | None = None) -> bool:
+        a = self._arm(arm)
+        return self._run_skill(a, "release", self.release_steps(a))
 
     # ------------------------------------------------------------ pose track
 
