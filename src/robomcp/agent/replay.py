@@ -222,7 +222,8 @@ async def replay(path: Path, render: bool = True) -> Replay:
 
 async def _replay_groups(steps: list[Step], cap: _Capture) -> dict[int, dict]:
     """Several arms: reset_scene is a barrier; between resets, one task per group re-issues that group's calls in
-    order. Rejected calls changed nothing and are not re-issued; nor are look and the recording tools."""
+    order, and its calls after end_agent wait until every group has ended. Rejected calls changed nothing and are
+    not re-issued; nor are look and the recording tools."""
     issued = [s for s in steps if s.name == "reset_scene"
               or (s.logged.get("group") is not None and not s.logged.get("rejected"))]
 
@@ -235,10 +236,24 @@ async def _replay_groups(steps: list[Step], cap: _Capture) -> dict[int, dict]:
     segment: list[Step] = []
 
     async def flush() -> None:
+        # A group's calls after its end_agent (instant ones: get_scene, report_infeasible) are answered at whatever
+        # round is next, so the server only fixes their step once every group has ended: re-issue them then, in log
+        # order. Sent right after the end_agent, a final get_scene would land mid-episode at the other group's next
+        # round.
         by_group: dict[int, list[Step]] = {}
+        after_end: list[Step] = []
+        ended: set[int] = set()
         for step in segment:
-            by_group.setdefault(step.logged["group"], []).append(step)
+            g = step.logged["group"]
+            if g in ended:
+                after_end.append(step)
+                continue
+            by_group.setdefault(g, []).append(step)
+            if step.name == "end_agent":
+                ended.add(g)
         await asyncio.gather(*(run_group(g, seq) for g, seq in sorted(by_group.items())))
+        for step in after_end:
+            await getattr(server, step.name)(**step.args)
         segment.clear()
 
     for step in issued:
