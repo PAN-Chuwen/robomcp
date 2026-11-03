@@ -107,6 +107,22 @@ def test_reach_and_zones_follow_the_measured_rings():
     assert "red_cube" in co.facts(scene) and "只有 a 够得到" in co.facts(scene)
 
 
+def test_the_cell_tools_are_known_to_every_coordination_check():
+    # a hand-kept tool list here once lacked these, so dialog / dag / central_critique answered "没有技能"
+    from robomcp.server.tools import MOTION_TOOLS
+
+    assert set(MOTION_TOOLS) <= co.MOVE_TOOLS
+    scene = {**_scene(objects=[("far_cube", 0.50, 0.30)]),
+             "drawers": {"drawer": {"handle": [0.16, 0.13, 0.03], "open_m": 0.0}}}
+    for tool, args in [("weigh", {}), ("pull", {"dx": 0.05, "dy": 0.0}), ("release", {}),
+                       ("grip_handle", {"drawer": "drawer"}), ("rake", {"object_name": "far_cube"})]:
+        assert co.check_action("a", tool, args, scene) is None, tool
+    # the handle is a real target: b cannot reach a's side of the table
+    assert (co.check_action("b", "grip_handle", {"drawer": "drawer"}, scene) or "").startswith("b 够不到")
+    for name in ("weigh", "grip_handle", "pull", "release", "rake"):
+        assert name in co.TOOL_LIST and name in co.CC_PLANNER and name in co.DAG_PLANNER
+
+
 def test_lens_is_one_arms_at_a_time():
     scene = _scene(a_tip=(*S1, 0.08), a_holds=False, objects=[("red_cube", *S1)])
     # b may not come for the cube while a still hovers over it, unless a leaves and b's target is far from a's tip

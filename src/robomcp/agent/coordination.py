@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from robomcp.robot.layouts import ARM_BASES, ARM_FACING
+from robomcp.server.tools import MOTION_TOOLS, TOOLS
 
 if TYPE_CHECKING:
     from robomcp.agent.harness import Harness, RunResult
@@ -36,7 +37,12 @@ REACH_BEARING = math.radians(102)
 PARKED_Z = 0.15  # an arm whose tip is higher than this is upright (park / look pose): out of everybody's way
 LENS_SEP_M = 0.10  # an arm may enter the lens while the other leaves it, if its target is this far from the other's tip
 INSTANT_TOOLS = {"get_scene", "report_infeasible"}
-MOVE_TOOLS = {"pick", "place_in_tray", "place_at", "place_on", "move_to", "set_gripper", "go_home", "park", "wait"}
+# Every motion tool the server serves (robomcp.server.tools), plus wait. A hand-kept copy here once lacked weigh,
+# grip_handle, pull, release and rake, so dialog / dag / central_critique refused the weights, drawer and rake cells.
+MOVE_TOOLS = {*MOTION_TOOLS, "wait"}
+# For the JSON planners' prompts (they never see the MCP schemas): each tool with its arguments, in catalogue order.
+TOOL_LIST = ", ".join([*(f"{n}({', '.join([*TOOLS[n].args, *(o + '?' for o in TOOLS[n].optional)])})" for n in MOTION_TOOLS),
+                       "wait(seconds)"])
 MAX_CRITIQUE = 2  # central_critique: planner revisions per step after critics object
 MAX_TALK = 4  # dialog: messages per round (a, b, a, b) before the latest proposals are taken
 MAX_WAVES = 60  # dag: dispatch waves per episode
@@ -85,6 +91,10 @@ def target(tool: str, args: dict, scene: dict) -> tuple[float, float] | None:
         trays = _trays(scene)
         t = trays.get(args.get("tray") or "") or next(iter(trays.values()), None)
         return (t["position"][0], t["position"][1]) if t else None
+    if tool == "grip_handle":
+        d = scene.get("drawers", {}).get(str(args.get("drawer")))
+        return (d["handle"][0], d["handle"][1]) if d else None
+    # rake reaches past the arm's ring on purpose; pull is a displacement; weigh / release stay where the arm is
     return None
 
 
@@ -249,7 +259,7 @@ async def solve_central(h: Harness, robot, tools, goal: str, scene: str, res: Ru
 
 CC_PLANNER = """你是两台机械臂的中央规划者。每一步给每台臂最多一个动作；两台都有动作时它们会同时执行。
 只输出 JSON：{"actions": [{"arm": "a", "tool": "pick", "args": {"object_name": "red_cube"}}], "done": false, "reason": "一句话"}
-tool 可以是 pick, place_in_tray, place_at, place_on, move_to, set_gripper, go_home, park, wait, report_infeasible。
+tool 可以是 """ + TOOL_LIST + """, report_infeasible(reason)；括号里是 args 的键，? 表示可省略。
 任务完成时 actions 为空、done=true。订单里做不到的部分用 report_infeasible 上报（args: {"reason": ...}）。""" + CELL_NOTE
 
 CC_CRITIC = """你是机械臂 {arm} 的检查者。中央规划者给了这一步的动作，你只检查分给 {arm} 的那一份：
@@ -305,7 +315,7 @@ DIALOG_AGENT = """你是机械臂 {arm} 的控制者。另一台臂 {other} 由�
 双方最新提出的动作会同时执行。你只能给自己的臂 {arm} 提动作。
 只输出 JSON：{{"say": "对另一台臂说的话：你打算做什么、需要它做什么", "action": {{"tool": "pick", "args": {{"object_name": "red_cube"}}}} 或 null,
 "agree": true/false（同意对方最新的提议、可以执行了）, "done": true/false（你认为整个任务已经完成）}}
-tool 可以是 pick, place_in_tray, place_at, place_on, move_to, set_gripper, go_home, park, wait, report_infeasible。""" + CELL_NOTE
+tool 可以是 """ + TOOL_LIST + """, report_infeasible(reason)；括号里是 args 的键，? 表示可省略。""" + CELL_NOTE
 
 
 async def solve_dialog(h: Harness, robot, tools, goal: str, scene: str, res: RunResult) -> None:
@@ -357,8 +367,8 @@ DAG_PLANNER = """你是两台机械臂的规划者。把任务写成一张依赖
 只输出 JSON：{"nodes": [{"id": "n1", "arm": "a", "tool": "pick", "args": {"object_name": "red_cube"}, "after": []},
   {"id": "n2", "arm": "a", "tool": "place_at", "args": {"x": 0.275, "y": 0.06}, "after": ["n1"]}],
  "infeasible": [{"item": "做不到的物体", "reason": "为什么"}]}
-arm 写 "a"、"b"，或 "both"（两台臂同时做同一个动作，比如都 park）。tool 可以是 pick, place_in_tray, place_at, place_on,
-move_to, set_gripper, go_home, park, wait。只写必要的依赖：没有依赖关系的节点会同时执行，这正是要的。
+arm 写 "a"、"b"，或 "both"（两台臂同时做同一个动作，比如都 park）。tool 可以是
+""" + TOOL_LIST + """（括号里是 args 的键，? 表示可省略）。只写必要的依赖：没有依赖关系的节点会同时执行，这正是要的。
 交接时，放到共享区的节点和对方来拿的节点之间要有依赖；同一个共享区空位，前一个东西被拿走之前不能再放。""" + CELL_NOTE
 
 
