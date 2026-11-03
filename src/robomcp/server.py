@@ -42,6 +42,10 @@ with the simulator's synchronous methods, stepping physics exactly as it always 
 
 Server-level failure codes, besides SkillError's: gate_blocked (safety gate), invalid_args, group_busy,
 agent_ended. Rejected calls (`rejected: true` in the log) change nothing and carry no scene.
+
+Cell skills (place_on, weigh, grip_handle, pull, release, rake; place_in_tray's `tray`) are tools in every scene and
+run through the clock like pick; the harness offers them to the model only in scenes with several arms, so a
+single-arm tool list (and its episode logs) stay as they were. weigh answers `grams` as well as the message.
 """
 
 from __future__ import annotations
@@ -62,6 +66,7 @@ from PIL import Image as PILImage
 from pydantic import Field
 
 from robomcp import safety
+from robomcp.layouts import scene_layout
 from robomcp.sim import MODEL_DIR, POSE_EVERY, Job, SkillError, TabletopSim
 
 OUT_DIR = Path(__file__).resolve().parents[2] / "out"
@@ -158,13 +163,25 @@ SKILLS: dict[str, tuple[str, tuple[str, ...]]] = {
     "pick": ("pick", ("object_name",)), "place_in_tray": ("place_in_tray", ()), "place_at": ("place", ("x", "y")),
     "move_to": ("move_to", ("x", "y", "z")), "set_gripper": ("set_gripper", ("open",)), "go_home": ("go_home", ()),
     "park": ("look_pose", ()),
+    "place_on": ("place_on", ("object_name",)), "weigh": ("weigh", ()), "grip_handle": ("grip_handle", ("drawer",)),
+    "pull": ("pull", ("dx", "dy")), "release": ("release", ()), "rake": ("rake", ("object_name",)),
 }
+# Optional tool arguments, passed to the skill by keyword only when given (absent from the args otherwise, so a
+# single-arm place_in_tray logs and replays exactly as before `tray` existed).
+OPTIONAL: dict[str, tuple[str, ...]] = {"place_in_tray": ("tray",)}
 INSTANT = {"get_scene", "report_infeasible"}  # answer at the current step; time does not pass
 MAX_WAIT_S = 60.0
 
 
-def _skill_args(tool: str, args: dict) -> tuple:
-    return tuple(args[k] for k in SKILLS[tool][1])
+def _skill_args(tool: str, args: dict) -> tuple[tuple, dict]:
+    """Positional and keyword arguments of the simulator skill behind `tool`."""
+    return (tuple(args[k] for k in SKILLS[tool][1]),
+            {k: args[k] for k in OPTIONAL.get(tool, ()) if args.get(k) is not None})
+
+
+def _value(tool: str, result: Any) -> dict:
+    """What a finished skill reports besides ok / message / error: weigh's reading."""
+    return {"grams": result} if tool == "weigh" and isinstance(result, (int, float)) else {}
 
 
 def _gate(tool: str, args: dict) -> str | None:
@@ -178,17 +195,25 @@ def _blocked(reason: str) -> dict:
     return {**_result(False, f"blocked by safety gate: {reason}", "gate_blocked"), "blocked": True}
 
 
-def _job_status(job: Job) -> dict:
+def _status(tool: str, result: Any) -> dict:
+    """ok / message / error (+ weigh's grams) of a skill that returned `result`."""
+    ok = result is not False
+    value = _value(tool, result)
+    message = f"weighed {value['grams']} g" if value else "done" if ok else "skill finished but the check failed"
+    return {"ok": ok, "message": message, "error": None, **value}
+
+
+def _job_status(tool: str, job: Job) -> dict:
     """ok / message / error of a finished job (no scene: observing reads perception, which may draw noise)."""
     if job.error is not None:
         return {"ok": False, "message": str(job.error), "error": job.error.code}
-    ok = job.result is not False
-    return {"ok": ok, "message": "done" if ok else "skill finished but the check failed", "error": None}
+    return _status(tool, job.result)
 
 
 def _combine(subs: list[dict]) -> dict:
     """run_parallel's answer: each sub-call's outcome and the scene once, after the last one finished."""
-    results = [{k: s[k] for k in ("tool", "arm", "ok", "message", "error", "start_step", "end_step")} for s in subs]
+    results = [{k: s[k] for k in ("tool", "arm", "ok", "message", "error", "grams", "start_step", "end_step")
+                if k in s} for s in subs]
     failed = next((r for r in results if not r["ok"]), None)
     return {"ok": failed is None, "message": "; ".join(f"{r['arm']} {r['tool']}: {r['message']}" for r in results),
             "error": failed["error"] if failed else None, "results": results, "scene": sim.observe()}
@@ -333,7 +358,8 @@ class Clock:
                                  blocked=True)
                 else:
                     try:
-                        entry["job"] = sim.start(entry["arm"], SKILLS[tool][0], *_skill_args(tool, args))
+                        pos, kw = _skill_args(tool, args)
+                        entry["job"] = sim.start(entry["arm"], SKILLS[tool][0], *pos, **kw)
                         call.jobs.append(entry["job"])
                     except SkillError as e:  # arm_busy: two calls in one run_parallel for the same arm
                         entry.update(ok=False, message=str(e), error=e.code)
@@ -357,11 +383,11 @@ class Clock:
             if s["job"] is not None:
                 job = s["job"]
                 s["end_step"] = job.end_step
-                s.update(_job_status(job))
+                s.update(_job_status(s["tool"], job))
         if call.tool == "run_parallel":
             return _combine(call.subs)
         s = call.subs[0]
-        out = _result(s["ok"], s["message"], s["error"])
+        out = {**_result(s["ok"], s["message"], s["error"]), **({"grams": s["grams"]} if "grams" in s else {})}
         return {**out, "blocked": True} if s.get("blocked") else out
 
     def _finish(self, call: Call, out: dict) -> None:
@@ -414,11 +440,13 @@ class Clock:
             sim.settle_pending()
             return _blocked(reason)
         sim.settle_pending()
+        pos, kw = _skill_args(tool, args)
         try:
-            out = getattr(sim, SKILLS[tool][0])(*_skill_args(tool, args), arm=args.get("arm", "a"))
+            out = getattr(sim, SKILLS[tool][0])(*pos, arm=args.get("arm", "a"), **kw)
         except SkillError as e:
             return _result(False, str(e), e.code)
-        return _result(out is not False, "done" if out is not False else "skill finished but the check failed")
+        st = _status(tool, out)
+        return {**_result(st["ok"], st["message"]), **_value(tool, out)}
 
 
 clock = Clock()
@@ -451,10 +479,15 @@ async def pick(object_name: str, arm: Arm = "a") -> dict:
     return await clock.call("pick", {"object_name": object_name, "arm": arm})
 
 
+TRAY_DOC = ("Scenes with several trays or totes: which one, by name (get_scene lists `trays`); empty: the "
+            "scene's first tray.")
+
+
 @server.tool()
-async def place_in_tray(arm: Arm = "a") -> dict:
+async def place_in_tray(arm: Arm = "a", tray: Annotated[str, Field(description=TRAY_DOC)] = "") -> dict:
     """Put the held object into the tray and release it."""
-    return await clock.call("place_in_tray", {"arm": arm})
+    # A plain string (no null in the schema, which some function-calling APIs reject); "" is left out of the args.
+    return await clock.call("place_in_tray", {"arm": arm, "tray": tray} if tray else {"arm": arm})
 
 
 @server.tool()
@@ -479,6 +512,42 @@ async def set_gripper(open: bool, arm: Arm = "a") -> dict:
 async def go_home(arm: Arm = "a") -> dict:
     """Return the arm to its rest pose."""
     return await clock.call("go_home", {"arm": arm})
+
+
+@server.tool()
+async def place_on(object_name: str, arm: Arm = "a") -> dict:
+    """Set the held object down on top of another object (or the top of a stack), carried over it high enough to clear the stack, and release it. Fails with invalid_target when object_name is the object in the gripper."""
+    return await clock.call("place_on", {"object_name": object_name, "arm": arm})
+
+
+@server.tool()
+async def weigh(arm: Arm = "a") -> dict:
+    """Hold the gripped object still and estimate its mass from the arm's joint torques; answers `grams` (a few grams of sensor noise, reads ~5% low). The load must be at least 0.25 m from this arm's base (too_close_to_weigh otherwise: move_to farther out first)."""
+    return await clock.call("weigh", {"arm": arm})
+
+
+@server.tool()
+async def grip_handle(drawer: str, arm: Arm = "a") -> dict:
+    """Close the gripper on a drawer's handle post (get_scene lists `drawers`: handle position, how far open, which way it opens) and hold it. While gripping, the arm can only pull, release or set_gripper (holding_handle otherwise)."""
+    return await clock.call("grip_handle", {"drawer": drawer, "arm": arm})
+
+
+@server.tool()
+async def pull(dx: float, dy: float, arm: Arm = "a") -> dict:
+    """Move the gripped drawer handle (dx, dy) metres in a straight line (world frame, at most 0.10 m), e.g. along the drawer's opens_toward to open it. The drawer stays open only while the handle is held."""
+    return await clock.call("pull", {"dx": dx, "dy": dy, "arm": arm})
+
+
+@server.tool()
+async def release(arm: Arm = "a") -> dict:
+    """Let go of the gripped drawer handle and lift clear of it; a spring drawer then shuts."""
+    return await clock.call("release", {"arm": arm})
+
+
+@server.tool()
+async def rake(object_name: str, arm: Arm = "a") -> dict:
+    """Take the rake from its rack, pull an object that is out of reach in toward this arm's base until it can be picked, and put the rake back. Fails with in_reach when the object can already be picked."""
+    return await clock.call("rake", {"object_name": object_name, "arm": arm})
 
 
 @server.tool()
@@ -507,7 +576,7 @@ async def run_parallel(calls: list[dict[str, Any]]) -> dict:
 
 @server.tool()
 async def reset_scene(seed: int | None = None, groups: list[list[str]] | None = None) -> dict:
-    """Reset the arm and scatter the cubes. With a seed, cube positions are randomized reproducibly. groups: the arms each agent controls (default: one agent, every arm)."""
+    """Reset the arm and scatter the cubes. With a seed, cube positions are randomized reproducibly (the two-arm task scenes use their own seeded layouts). groups: the arms each agent controls (default: one agent, every arm)."""
     args = {"seed": seed, "groups": groups}
     try:
         clock.configure(groups)
@@ -520,6 +589,8 @@ async def reset_scene(seed: int | None = None, groups: list[list[str]] | None = 
         layout = _cluttered_layout(random.Random(seed))
     elif seed is not None and sim.scene == "clutter":
         layout = _obstructed_layout(random.Random(seed), sim.setup)
+    elif seed is not None and (cell := scene_layout(sim.scene, seed)) is not None:
+        layout = cell  # the two-arm task scenes (robomcp.layouts): ranges the scripted policies were probed over
     elif seed is not None:
         rng = random.Random(seed)
         layout, taken = {}, []

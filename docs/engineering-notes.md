@@ -924,6 +924,39 @@ sim worker 每个 episode 一个进程，环境通过 MCP 对外，外部 agent 
   - 补货（seg-depth）：完整脚本策略 8/8（每局 58 s 仿真时间）；不称重（各自放进自己一侧的箱子）4/8，靠运气；不叠放（红块并排放进 tote_a）失败；没有上报肥皂也算失败；肥皂 0/8 进箱。
   - 测试：`tests/` 95 → 114 通过（约 74 s；最慢单个 2.8 s，是补货种子 1）。测试里的循环都有上限，不写 episode log。
 
+### 47. 新技能接成 MCP 工具：八个双臂任务第一次能从工具层跑通
+
+- **我的问题**："go 做吧开"（批准的计划第 3 步是"新技能接成 MCP 工具"）
+- **一开始的方案**：第 44、45 条的技能（place_on、weigh、grip_handle / pull / release、rake、按名字的托盘）只在仿真层，MCP 上没有，LLM agent 碰不到。照 pick 的样子把它们加进 server 的 `SKILLS` 表，每个工具带 `arm`，定时技能走第 43 条的锁步时钟；`reset_scene(seed)` 改用 `layouts.scene_layout`；再用不带 LLM 的脚本客户端，按 `tests/test_hard_tasks.py` 里的策略，只通过 MCP 工具把 8 个任务各跑 5 个种子，用 episode log 的真值评分。
+- **遇到的问题**：
+  - `weigh` 返回一个数，server 的 `_job_status` 只看 `result is not False`，读数会被吞成 "done"。
+  - `place_in_tray` 的 `tray`：sim 的同步方法签名是 `place_in_tray(arm=None, tray=None)`，按位置传会把托盘名当成臂名；如果每次都把 `tray: None` 写进参数，单臂 episode log 的 args 会多一个键，和旧日志不再逐字相同。
+  - `reset_scene(seed)` 在 `cell_*` 场景走的是通用撒点（A 前方 0.15–0.27 m），没用 layouts：耙子任务的方块会直接落在可达范围里，抽屉任务的方块不在抽屉里。
+  - 两个 agent 的测试第一次 60 s 超时，调试脚本里一个调用都没执行：开局"先看一眼"的 `get_scene` 只由 A 发，按时钟协议它要等 B 也决定，而 B 的协程要等这一眼之后才启动。是测试写法的死锁，不是时钟的 bug。
+  - `harness.model_tools` 会原地改传进来的 schema（单臂模式删掉 `arm` / `tray`），同一份工具列表再按多臂用就缺了 `tray`。harness 每次 run 都重新 `list_tools`，运行时不受影响，只在测试里碰到。
+- **考虑过的方案**：
+  - 读数怎么给：只写进 message（模型看得到，程序要解析字符串）vs 加一个 `grams` 字段：两个都给，message 写 "weighed X g"，`run_parallel` 的每个子结果也带 `grams`。
+  - 新工具在单臂场景：按场景注册工具（工具在 import 时就注册了，要改 server 结构）vs 都注册、harness 只在多臂场景给模型看（和 `park` / `wait` 一样）：选后者，单臂场景模型看到的工具列表和以前一字不差。
+  - `tray` 的类型：`str | None`（schema 里是 `anyOf` 带 `null`）vs `str = ""`、空串不写进参数：选后者，单臂日志不变；没有实测哪个 function calling 接口会拒绝 `null`，只是避开。
+  - `pull` 的安全门：检查拉到的点是否在臂的工作空间里（要读把手的位置，门就依赖场景状态了）vs 只限位移：有限数、长度不超过 0.10 m（抽屉行程 0.08 m）：选后者，门仍是纯几何、不读感知。其他新工具瞄准的是物体和固定件，不是 agent 给的数字，不进门。
+  - 回放：原来只比 `ok` / `message` 和场景；新增 `error`、`grams`、`run_parallel` 的 `results`。
+  - 脚本客户端：一个中央 agent 控制两只臂（一个组，同时做的事用 `run_parallel`），和 harness 的做法一样，作为 8 个任务的主测试；另加一个 A、B 各自一个 agent 共用抽屉的测试，专门压时钟。两个 agent 的开局改成每个 agent 在同一轮各看一眼。
+- **最后的方案**：
+  - 73f5913：`reset_scene` 按场景名用 `scene_layout`（`src/robomcp/server.py:592`）。
+  - 9cecc68：`SKILLS` 加 6 个工具（`server.py:166`），可选参数表 `OPTIONAL`（`:171`）和 `_skill_args`（`:176`）只在给了 `tray` 时按关键字传；`_value` / `_status` / `_job_status`（`:182`、`:198`、`:206`）带出 `grams`；工具 `place_in_tray`（`:487`）、`place_on` / `weigh` / `grip_handle` / `pull` / `release` / `rake`（`:518`–`:548`）。安全门 `GATED_TOOLS` 加 `pull`、`PULL_MAX_M`、`_check_pull`（`src/robomcp/safety.py:18`、`:22`、`:56`）。harness 只改了两处：`CELL_TOOLS`（`src/robomcp/agent/harness.py:35`）进 `MULTI_ARM_TOOLS` 和 `SKILL_TOOLS`，单臂时连 `tray` 一起藏（`:149`）。测试 `tests/test_cell_tools.py`。
+  - 5374342：`tests/test_cell_tasks_mcp.py`，8 个任务的脚本客户端（真的走 MCP 客户端会话，参数要过 JSON schema）。
+  - 630226e：回放多比 `error` / `grams` / `results`（`src/robomcp/agent/replay.py:99`）；回放测试和两个 agent 的抽屉测试。
+  - 5819e6e：CLAUDE.md。
+- **数据**：
+  - 通过 MCP 的脚本客户端，种子 1–5：weights 5/5、rake 5/5、drawer 5/5、drawer_hidden 5/5、hanoi 5/5、deep_bin 5/5、deep_bin_restore 5/5、restock 5/5（仿真层测试只跑 restock 的 1、3、4，这里 2、5 也过了），共 40/40，无臂间接触，无被拒的调用。每局墙钟 0.7–3.5 s。
+  - 和仿真层逐个对上：称重读数重的 93.0–98.1 g、轻的 17.6–21.9 g，仿真时间 38.9–60.5 s，和第 44 条仿真层的数字完全相同；hanoi 每局 108.5 s 仿真时间（第 45 条 108 s）。
+  - 两个 agent 共用抽屉（种子 3）：55 次调用、3574 步（17.9 s），A 拉着把手时 B 一直 `wait` 0.5 s 等，成功；同一种子中央 agent 11 次调用、3840 步（19.2 s）。
+  - 回放：weights / drawer / rake / hanoi / restock（种子 2）和两个 agent 的抽屉，每步漂移 0、无不一致，重算的任务检查为成功；把日志里一个称重读数加 1 g，回放在那一步报出 `results` 不一致。
+  - 单臂逐位一致：改动前录了三段脚本日志（tabletop 带 delayed slip、`gate_blocked`、`report_infeasible`；kitting 和 clutter 用 seg-depth），改动后重录，除了代码指纹以外逐字相同；改动前的日志在新代码上回放 13/13、7/7、8/8，漂移 0。
+  - 测试：`tests/` 129 → 191 通过（160 s）。
+  - 碰到的已知问题：两个 agent 的抽屉里 `wait` 0.5 s 记成 101 步（第 43 条的"晚一步"）。这次没去检查补货里肥皂有没有被挤飞。
+  - 还没解决：`Task` 没有感知字段，CLI 的 eval 不传感知，默认 `oracle`；用 LLM 跑 drawer_hidden / deep_bin / restock 时被柜顶、深槽、杯子挡住的东西在观测里直接可见（测试里这几个任务手动设成 seg-depth）。没有跑任何真实 LLM 的 eval。
+
 ## 面试可能问到的
 
 - **为什么不让 LLM 直接控制关节？** 见第 1 条。分层（System 2 规划 + System 1 执行）也是业界主流（Gemini Robotics-ER + VLA、π0.5、GR00T N1）。

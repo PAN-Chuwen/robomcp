@@ -95,7 +95,8 @@ def compare(logged: object, replayed: object) -> tuple[float, list[str]]:
     """Largest object position drift (m) and the discrete fields that differ."""
     mismatches = []
     if isinstance(logged, dict) and isinstance(replayed, dict):
-        for key in ("ok", "message"):
+        # error: the failure code; grams: weigh's reading; results: run_parallel's sub-calls (each with its steps)
+        for key in ("ok", "message", "error", "grams", "results"):
             if logged.get(key) != replayed.get(key):
                 mismatches.append(f"{key}: {logged.get(key)!r} -> {replayed.get(key)!r}")
     a, b = _scene(logged), _scene(replayed)
