@@ -78,6 +78,9 @@ IK_MAX_RESIDUAL_M = 0.004
 FIXED_JAW_M = 0.020
 JAW_CLEAR_M = 0.008
 CARRY_CLEAR_M = 0.02
+# setup.slide_back (relay_slip): the staged item slides at least 4 cm toward the arm that put it down and on until it
+# is this far from the other arm's base, just outside its 0.35 m ring, so the partner's pick fails as unreachable.
+SLIDE_MIN_M, SLIDE_OUT_M, SLIDE_KEEP_M = 0.04, 0.37, 0.15
 # Stacking (docs/multi-arm-plan.md): carry the object over a stack at min(stack top + 0.094, 0.138). The fixed
 # 0.082 hover failed level 4 in 10 / 10 (the carried cube swept the stack); adaptive: 2-5 cubes 10 / 10, lean <= 1.1 deg.
 # 0.138 is just under the highest top-down tip (0.142).
@@ -267,6 +270,10 @@ class TabletopSim:
         self.coworker_after = int(os.environ.get("ROBOMCP_COWORKER_AFTER", "0") or 0)
         self._packed: list[str] = []
         self._pending_coworker: str | None = None
+        # `setup.slide_back: {"after": n}` (two-arm relay_slip): the n-th object put down on the table (not in a tray)
+        # slides back toward the arm that put it down, out of the other arms' reach, after the skill has returned.
+        self._table_places = 0
+        self._pending_slide: tuple[str, str] | None = None
         extrinsic = os.environ.get("ROBOMCP_EXTRINSIC")
         self.perception: Perception = make_perception(
             os.environ.get("ROBOMCP_PERCEPTION", "oracle"), float(os.environ.get("ROBOMCP_DEPTH_NOISE_M", "0") or 0),
@@ -375,6 +382,7 @@ class TabletopSim:
         self._sensor_rng = np.random.default_rng(seed)  # weighing and wrist-camera noise; apart from failure injection
         self._pending_bounce = None
         self._packed, self._pending_coworker = [], None
+        self._table_places, self._pending_slide = 0, None
         for job in self._jobs:
             job.steps.close()
         self._jobs = []
@@ -994,6 +1002,10 @@ class TabletopSim:
         yield from self.move_to_steps(arm, x, y, hover, duration=0.6)
         if held is None:
             return
+        if (slide := self.setup.get("slide_back")) and not self.object_state(held).in_tray:
+            self._table_places += 1
+            if self._table_places == slide.get("after", 1):
+                self._pending_slide = (held, arm.key)
         if self.slip and self._rng.random() < self.slip:
             if self.slip_mode == "delayed":
                 self._pending_bounce = held
@@ -1014,6 +1026,34 @@ class TabletopSim:
             if self.object_state(name).in_tray:
                 self._bounce_out(name)
                 self._events["coworker_moved"] = name
+        if self._pending_slide:
+            (name, by), self._pending_slide = self._pending_slide, None
+            self._slide_back(name, by)
+
+    def _slide_back(self, name: str, by: str) -> None:
+        """Move `name` along the table toward arm `by`'s base: at least SLIDE_MIN_M, and on until it is SLIDE_OUT_M
+        from every other arm's base and 3 cm clear of other objects (never nearer than SLIDE_KEEP_M to `by`'s base)."""
+        p = np.array(self.object_state(name).position[:2])
+        home = self.arms[by].base[:2]
+        others = [a.base[:2] for k, a in self.arms.items() if k != by]
+        objs = [np.array(self.object_state(n).position[:2]) for n in self.objects if n != name]
+        d = (home - p) / max(float(np.linalg.norm(home - p)), 1e-9)
+        q = p.copy()
+        for _ in range(200):  # 5 mm a step, at most 1 m
+            far = all(np.linalg.norm(q - o) >= SLIDE_OUT_M for o in others)
+            clear = all(np.linalg.norm(q - o) >= 0.03 for o in objs)
+            if (np.linalg.norm(q - p) >= SLIDE_MIN_M and far and clear) or np.linalg.norm(q + 0.005 * d - home) < SLIDE_KEEP_M:
+                break
+            q = q + 0.005 * d
+        joint = self.model.joint(self.model.body(name).jntadr[0])
+        self.data.qpos[joint.qposadr[0] : joint.qposadr[0] + 2] = q
+        self.data.qvel[joint.dofadr[0] : joint.dofadr[0] + 6] = 0
+        mujoco.mj_forward(self.model, self.data)
+        self._events["slid"] = {"object": name, "from": np.round(p, 4).tolist(), "to": np.round(q, 4).tolist()}
+        if len(self.arms) == 1:
+            self._settle(60)
+        else:  # as _bounce_out: an instant call must not advance time; the object settles on the shared clock
+            self.start_world("settle", self._settle_steps(60))
 
     def _bounce_out_steps(self, name: str) -> Steps:
         """Silent failure: move the just-placed object off the tray; the caller is not told."""
