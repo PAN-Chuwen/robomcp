@@ -1,0 +1,40 @@
+<mujoco model="robomcp cell bin">
+  <!-- Last in, first out (probe hard1/bin.py): a deep channel in A's private region holds three 24 mm cubes stacked,
+       blue at the bottom, green, red on top. A closed narrow box does not work for this gripper (the jaw and fixed-jaw
+       body span ~60 mm along the closing direction near the tip; 70 mm walls: 0 / 10, 17-53 N): the "bin" is two
+       50 mm rails 32 mm apart, parallel to A's reach (the jaws close along it), open at both ends; 10 / 10 retrieved all
+       three and put two back, no contact. The top camera sees only the top cube (the ones below are under 50% visible
+       even without rails), so what lies underneath is unknown until dug out. The tote is in B's region: the bottom
+       cube goes through the lens. -->
+  <include file="cell_base.xml"/>
+
+  <worldbody>
+    <body name="bin" pos="0.12 0.17 0" euler="0 0 0.9561">
+      <geom name="bin_rail_left" type="box" size="0.04 0.002 0.025" pos="0 0.018 0.025" friction="0.6 0.02 0.002"
+        rgba="0.55 0.5 0.45 1"/>
+      <geom name="bin_rail_right" type="box" size="0.04 0.002 0.025" pos="0 -0.018 0.025" friction="0.6 0.02 0.002"
+        rgba="0.55 0.5 0.45 1"/>
+    </body>
+    <body name="blue_cube" pos="0.12 0.17 0.0123" euler="0 0 0.9561">
+      <freejoint/>
+      <geom class="item" name="blue_cube" type="box" size="0.012 0.012 0.012" rgba="0.15 0.3 0.85 1"/>
+    </body>
+    <body name="green_cube" pos="0.12 0.17 0.0368" euler="0 0 0.9561">
+      <freejoint/>
+      <geom class="item" name="green_cube" type="box" size="0.012 0.012 0.012" rgba="0.15 0.7 0.25 1"/>
+    </body>
+    <body name="red_cube" pos="0.12 0.17 0.0613" euler="0 0 0.9561">
+      <freejoint/>
+      <geom class="item" name="red_cube" type="box" size="0.012 0.012 0.012" rgba="0.85 0.15 0.15 1"/>
+    </body>
+
+    <!-- the walled 14 cm tote in B's private region -->
+    <body name="tray" pos="0.44 0.18 0">
+      <geom class="tote" name="tray_floor" size="0.07 0.07 0.002" pos="0 0 0.002"/>
+      <geom class="tote" size="0.07 0.002 0.015" pos="0 0.068 0.017"/>
+      <geom class="tote" size="0.07 0.002 0.015" pos="0 -0.068 0.017"/>
+      <geom class="tote" size="0.002 0.07 0.015" pos="0.068 0 0.017"/>
+      <geom class="tote" size="0.002 0.07 0.015" pos="-0.068 0 0.017"/>
+    </body>
+  </worldbody>
+</mujoco>

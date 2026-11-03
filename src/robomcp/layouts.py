@@ -87,9 +87,27 @@ def hanoi_layout(rng: random.Random) -> Layout:
     return layout
 
 
+# Deep bin (cell_bin.xml, probe hard1/bin.py): the channel at A's peg spot, along A's reach; the cubes stacked in it,
+# each +-3 mm along and across the channel (it leaves 4 mm a side), square to it, 0.5 mm apart. Bottom first.
+BIN_XY = (0.12, 0.17)
+BIN_CUBES = ("blue_cube", "green_cube", "red_cube")
+
+
+def bin_layout(rng: random.Random) -> Layout:
+    """The three cubes stacked in the channel, blue at the bottom."""
+    yaw = math.atan2(BIN_XY[1], BIN_XY[0])
+    c, s = math.cos(yaw), math.sin(yaw)
+    layout = {}
+    for k, name in enumerate(BIN_CUBES):
+        along, across = rng.uniform(-0.003, 0.003), rng.uniform(-0.003, 0.003)
+        layout[name] = (BIN_XY[0] + along * c - across * s, BIN_XY[1] + along * s + across * c, yaw,
+                        k * 0.0245 + 0.0003)
+    return layout
+
+
 LAYOUTS: dict[str, Callable[[random.Random], Layout]] = {
     "cell_weights": weights_layout, "cell_rake": rake_layout, "cell_drawer": drawer_layout,
-    "cell_hanoi": hanoi_layout}
+    "cell_hanoi": hanoi_layout, "cell_bin": bin_layout}
 
 
 def scene_layout(scene: str, seed: int) -> Layout | None:
