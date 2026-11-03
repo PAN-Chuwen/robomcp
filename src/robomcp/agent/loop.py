@@ -28,6 +28,7 @@ class Run:
     res: RunResult
     goal: str = ""
     scene: str = ""  # the scene at the start, as the model was shown it
+    tools: list[dict] = field(default_factory=list)  # the robot tools the model is offered
     plugins: list[Plugin] = field(default_factory=list)  # this run's plugins, in hook order
     _loops: list[dict] = field(default_factory=list)  # per-loop plugin state, innermost loop last
 
@@ -46,7 +47,7 @@ class Run:
 async def tool_loop(run: Run, messages: list[dict], tools: list[dict], plugins: list[Plugin],
                     max_turns: int | None = None) -> str:
     """Run the loop on `messages` (changed in place); returns the model's last text."""
-    h, res = run.h, run.res
+    h = run.h
     handled = {n: p for p in plugins for n in p.handled()}
     tools = tools + [t for p in plugins for t in p.tools]
     budget = (max_turns or h.max_turns) + sum(p.extra_turns for p in plugins)
