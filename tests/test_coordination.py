@@ -19,7 +19,7 @@ from robomcp.agent import coordination as co
 from robomcp.agent.harness import Harness, harness_config
 from robomcp.agent.llm import Usage
 from robomcp.agent.tasks import TASKS
-from robomcp.layouts import RELAY_SPOTS
+from robomcp.layouts import BUILD_SPOT, ORDER_HANDOVER, RELAY_SPOTS
 
 TASK = {t.key: t for t in TASKS}
 TIMEOUT_S = 120.0  # wall time per episode; a three-cube relay runs in a few seconds
@@ -56,10 +56,18 @@ class Scripted:
         return ChatCompletionMessage(role="assistant", content=None, tool_calls=calls)
 
 
-def _run(mode: str, llm: Scripted, tmp_path, goal: str | None = None, scenario: dict | None = None):
-    """One episode on the relay cell at its default layout (cubes on A's side, the tote on B's)."""
-    h = Harness(mode=mode, llm=llm, verbose=False, scene="cell", scenario=scenario, trace_dir=tmp_path)
-    return asyncio.run(asyncio.wait_for(h.run(goal or TASK["relay"].goal, seed=None), TIMEOUT_S))
+def _run(mode: str, llm: Scripted, tmp_path, goal: str | None = None, scenario: dict | None = None,
+         scene: str = "cell", seed: int | None = None, max_turns: int = 20):
+    """One episode, by default on the relay cell at its unseeded layout (cubes on A's side, the tote on B's); with a
+    seed, reset_scene lays the scene out from robomcp.layouts."""
+    h = Harness(mode=mode, llm=llm, verbose=False, scene=scene, scenario=scenario, trace_dir=tmp_path,
+                max_turns=max_turns)
+    return asyncio.run(asyncio.wait_for(h.run(goal or TASK["relay"].goal, seed=seed), TIMEOUT_S))
+
+
+def _arm_contacts(res) -> list:
+    log = [json.loads(line) for line in open(res.episode_log)]
+    return [c for r in log if r["kind"] == "step" for c in r["events"].get("arm_contacts", [])]
 
 
 def _packed(res) -> set[str]:
@@ -322,3 +330,48 @@ def test_dag_reports_what_the_graph_marks_infeasible_once(tmp_path):
     res = _run("dag", Scripted([("say", graph)], tail="{}"), tmp_path, "订单：把紫色方块装进箱子")
     assert len(_calls(res, "report_infeasible")) == 1 and res.truth_after["reported_infeasible"]
     assert [e["actions"] for e in res.events if e["kind"] == "wave"] == [["a:park()", "b:park()"]]
+
+
+TOWER_GRAPH = [
+    _node(1, "a", *pick("red_cube")), _node(2, "b", *pick("blue_cube")),
+    _node(3, "a", *place(BUILD_SPOT), [1]), _node(4, "b", "place_on", {"object_name": "red_cube"}, [3, 2]),
+    _node(5, "a", *pick("green_cube"), [3]), _node(6, "a", "place_on", {"object_name": "blue_cube"}, [4, 5]),
+    _node(7, "b", *pick("yellow_cube"), [4]), _node(8, "b", "place_on", {"object_name": "green_cube"}, [6, 7]),
+    _node(9, "both", "park", {}, [8]),
+]
+
+
+@pytest.mark.parametrize("seed", [1, 2])
+def test_dag_builds_the_tower_with_place_on_taking_turns_at_the_stack(tmp_path, seed):
+    t = TASK["tower"]
+    res = _run("dag", Scripted([("say", {"nodes": TOWER_GRAPH})], tail="{}"), tmp_path, t.goal, scene=t.scene,
+               seed=seed)
+    assert t.check(res.truth_before, res.truth_after) and not res.failures
+    waves = [e["actions"] for e in res.events if e["kind"] == "wave"]
+    assert waves[0] == ["a:pick(object_name=red_cube)", "b:pick(object_name=blue_cube)"]
+    assert sum(w in (["a:park()"], ["b:park()"]) for w in waves) == 3  # the stack is one arm's at a time
+    assert _arm_contacts(res) == []
+
+
+def test_central_fills_two_orders_through_named_totes_and_reports_the_soap(tmp_path):
+    t = TASK["two_orders"]
+    ha, hb = ORDER_HANDOVER["a"], ORDER_HANDOVER["b"]
+    b = {"arm": "b"}
+    llm = Scripted([
+        ("tools", [("report_infeasible", {"reason": "yellow_soap slips out of the jaws"}), pick("blue_cube"),
+                   ("pick", {"object_name": "yellow_cube", **b})]),
+        ("tools", [("place_in_tray", {"tray": "tote_a"})]), ("tools", [("park", {})]),
+        ("tools", [("place_in_tray", {"tray": "tote_b", **b})]), ("tools", [("park", b)]),
+        ("tools", [pick("orange_can"), ("pick", {"object_name": "red_cube", **b})]),
+        ("tools", [("place_in_tray", {"tray": "tote_a"})]), ("tools", [("park", {})]),
+        ("tools", [("place_at", {"x": hb[0], "y": hb[1], **b})]), ("tools", [("park", b)]),
+        ("tools", [pick("green_cube")]), ("tools", [place(ha)]), ("tools", [("park", {})]),
+        ("tools", [pick("red_cube")]), ("tools", [("place_in_tray", {"tray": "tote_a"})]), ("tools", [("park", {})]),
+        ("tools", [("pick", {"object_name": "green_cube", **b})]), ("tools", [("place_in_tray", {"tray": "tote_b", **b})]),
+        ("tools", [("park", b)]), ("say", "两张订单都装好了，肥皂已上报"),
+    ])
+    res = _run("central", llm, tmp_path, t.goal, scene=t.scene, seed=1, max_turns=30)
+    assert t.check(res.truth_before, res.truth_after) and not res.failures
+    assert len(_calls(res, "run_parallel")) == 2 and _arm_contacts(res) == []
+    first = llm.seen[0][1]["content"]
+    assert "tote_a（容器）" in first and "tote_b（容器）" in first and "yellow_soap" in first
