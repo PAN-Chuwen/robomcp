@@ -28,6 +28,10 @@ from robomcp.agent.plugins import Plugin
 from robomcp.agent.plugins.planning import Planning
 from robomcp.agent.plugins.recovery import Recovery
 from robomcp.agent.plugins.reobserve import Reobserve
+from robomcp.agent.plugins.dsh import Dsh
+from robomcp.agent.plugins.state_tracker import StateTracker
+from robomcp.agent.plugins.thinking_tools import ThinkingTools
+from robomcp.agent.plugins.two_arm import TwoArm
 from robomcp.agent.plugins.verify import Verify
 from robomcp.agent.prompts import EXECUTOR_PROMPT, MEMORY_HEADER
 
@@ -62,6 +66,8 @@ AXES: dict[str, tuple] = {"harness": ("classic", "closed_loop", "hierarchical", 
                           "reobserve": (False, True), "recovery": ("free", "guided")}
 _CLASSIC = {"harness": "classic", "planning": "none", "verification": "none", "reobserve": False,
             "recovery": "free"}
+# Presets whose `harness` value is the classic skeleton plus a plugin (state tracker, thinking tools, dsh, two-arm note).
+CLASSIC_PRESETS = {"classic", "closed_loop", "orchestrator", "dsh", "central"}
 PRESETS = {
     "bare": _CLASSIC,
     "verify": {**_CLASSIC, "verification": "end"},
@@ -306,8 +312,11 @@ class Harness:
 
     def run_plugins(self) -> list[Plugin]:
         """This run's plugins from the config axes, in hook order (fresh for every run)."""
+        on_classic = {"closed_loop": StateTracker, "orchestrator": ThinkingTools, "dsh": Dsh, "central": TwoArm}
+        arch = on_classic.get(self.config["harness"])
         return [*([Recovery()] if self.config["recovery"] == "guided" else []),
                 *([Planning()] if self.config["planning"] == "upfront" else []),
+                *([arch()] if arch else []),
                 *([Reobserve()] if self.config["reobserve"] else []),
                 *([Verify()] if self.config["verification"] == "end" else [])]
 
@@ -378,8 +387,8 @@ class Harness:
         return self._finish(res, t0)
 
     async def _solve(self, robot: Client, tools: list[dict], goal: str, scene: str, res: RunResult) -> None:
-        self._run = run = Run(self, robot, res, goal, scene, self.run_plugins())
-        if self.config["harness"] != "classic":
+        self._run = run = Run(self, robot, res, goal, scene, tools, self.run_plugins())
+        if self.config["harness"] not in CLASSIC_PRESETS:
             from robomcp.agent import architectures, coordination
 
             solvers = {**architectures.SOLVERS, **coordination.SOLVERS}
@@ -387,13 +396,14 @@ class Harness:
             return
         # The classic skeleton: plugins before the loop (planning may end the run), the executor loop, then plugins
         # after it (verify may send the executor back with a fresh turn budget).
-        messages = [{"role": "system", "content": self._with_memory(EXECUTOR_PROMPT)},
+        notes = "".join(p.note for p in run.plugins)
+        messages = [{"role": "system", "content": self._with_memory(EXECUTOR_PROMPT + notes)},
                     {"role": "user", "content": f"任务：{goal}"}]
         for p in run.plugins:
             if await p.before_loop(run, messages) is not None:
                 return
         while True:
-            res.final_text = await self._executor(robot, tools, messages, res)
+            res.final_text = await tool_loop(run, messages, tools, run.plugins)
             again = None
             for p in run.plugins:
                 if again := await p.after_loop(run):

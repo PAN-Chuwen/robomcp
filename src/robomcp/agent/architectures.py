@@ -27,7 +27,6 @@ Model-facing prompts (executors, planners, the reflector, world_model's order / 
 
 from __future__ import annotations
 
-import base64
 import builtins
 import json
 import math
@@ -36,84 +35,10 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from robomcp.agent.observation import UPRIGHT_DROP_M, brief, parse_json, scene_of, unmet
-from robomcp.agent.prompts import CLOSED_LOOP_NOTE, CODE_PROMPT, COVER_PROMPT, DSH_NOTE, EXECUTOR_PROMPT, ORCHESTRATOR_NOTE, ORDER_PROMPT, PLANNER_B, PLANNER_PROMPT, POLICY_PROMPT, REFLECTOR_PROMPT, SUB_EXECUTOR_NOTE, VERIFIER_FACTS_PROMPT
+from robomcp.agent.prompts import CODE_PROMPT, COVER_PROMPT, EXECUTOR_PROMPT, ORDER_PROMPT, PLANNER_B, POLICY_PROMPT, REFLECTOR_PROMPT, SUB_EXECUTOR_NOTE
 
 if TYPE_CHECKING:
     from robomcp.agent.harness import Harness, RunResult
-
-
-# ---------------------------------------------------------------------------------------------- closed loop
-
-@dataclass
-class WorldState:
-    """The harness's belief: last seen state of every object, with the step it was seen at."""
-
-    seen: dict[str, dict] = field(default_factory=dict)  # name -> {"in_tray", "position", "step"}
-
-    def update(self, scene: dict, step: int) -> list[str]:
-        """Merge an observation; return what changed since the previous belief, in words."""
-        changes = []
-        for o in scene["objects"]:
-            prev = self.seen.get(o["name"])
-            if prev is None:
-                changes.append(f"newly seen: {o['name']}")
-            elif prev["in_tray"] != o["in_tray"]:
-                changes.append(f"{o['name']} {'entered the tray' if o['in_tray'] else 'left the tray'}")
-            elif max(abs(a - b) for a, b in zip(prev["position"][:2], o["position"][:2])) > 0.02:
-                changes.append(f"{o['name']} moved {100 * max(abs(a - b) for a, b in zip(prev['position'][:2], o['position'][:2])):.0f} cm")
-            self.seen[o["name"]] = {"in_tray": o["in_tray"], "position": o["position"], "step": step}
-        return changes
-
-    def summary(self, now: int) -> str:
-        parts = [f"{n}{'(箱中)' if s['in_tray'] else ''}@{now - s['step']}步前" for n, s in sorted(self.seen.items())]
-        return "，".join(parts)
-
-
-async def solve_closed_loop(h: Harness, robot, tools, goal: str, scene: str, res: RunResult) -> None:
-    world = WorldState()
-    first = scene_of(scene)
-    if first:
-        world.update(first, res.robot_steps - 1)
-    last_pick: dict[str, str | None] = {"name": None}
-    reobserved = {"n": 0}
-
-    def on_result(name: str, args: dict, out: str) -> str:
-        notes = []
-        d, sc = parse_json(out), scene_of(out)
-        if name == "pick":
-            last_pick["name"] = args.get("object_name")
-            if d.get("ok") and sc and not sc["gripper"]["holding"]:
-                notes.append(f"[检测] pick 报告成功，但夹爪是空的：{last_pick['name']} 没有被夹住")
-        if name == "place_in_tray" and d.get("ok") and sc and last_pick["name"]:
-            item = next((o for o in sc["objects"] if o["name"] == last_pick["name"]), None)
-            if item is None:
-                notes.append(f"[检测] 放下后相机看不到 {last_pick['name']}，用 get_scene 确认它在哪")
-            elif not item["in_tray"]:
-                notes.append(f"[检测] place_in_tray 报告成功，但 {last_pick['name']} 不在箱子里")
-        if sc:
-            changed = world.update(sc, res.robot_steps - 1)
-            if changed:
-                notes.append("[变化] " + "；".join(changed))
-        notes.append("[状态] " + world.summary(res.robot_steps))
-        return "\n" + "\n".join(notes)
-
-    async def on_done() -> str | None:
-        # Before accepting "done", look again: anything can have changed since the last tool result.
-        if reobserved["n"] >= 2:
-            return None
-        reobserved["n"] += 1
-        out = await h._call(robot, res, "get_scene", {})
-        sc = scene_of(out)
-        changed = world.update(sc, res.robot_steps - 1) if sc else []
-        h._log(res, "reobserve", round=reobserved["n"], changes=changed)
-        if not changed:
-            return None
-        return (f"完成前复查发现变化：{'；'.join(changed)}。最新场景：{brief(sc) if sc else out}\n"
-                "如果任务确实已经完成，简短确认；否则继续操作。")
-
-    messages = [{"role": "system", "content": h._with_memory(EXECUTOR_PROMPT + CLOSED_LOOP_NOTE)},
-                {"role": "user", "content": f"任务：{goal}"}]
-    res.final_text = await h._executor(robot, tools, messages, res, on_result=on_result, on_done=on_done)
 
 
 # --------------------------------------------------------------------------------------------- hierarchical
@@ -203,59 +128,6 @@ async def solve_hierarchical(h: Harness, robot, tools, goal: str, scene: str, re
     res.final_text = f"subtasks done: {'; '.join(done) or 'none'}" + (f"; infeasible: {res.reported}" if infeasible else "")
 
 
-# --------------------------------------------------------------------------------------------- orchestrator
-
-THINK_TOOLS = [
-    {"type": "function", "function": {"name": "consult_planner", "description": "Ask the planner for steps or advice.",
-     "parameters": {"type": "object", "properties": {"question": {"type": "string"}}, "required": ["question"]}}},
-    {"type": "function", "function": {"name": "verify", "description": "Have an independent verifier check a condition against the latest scene, reports and failure codes.",
-     "parameters": {"type": "object", "properties": {"condition": {"type": "string"}}, "required": ["condition"]}}},
-    {"type": "function", "function": {"name": "inspect_image", "description": "Ask a vision model a question about the current top camera image.",
-     "parameters": {"type": "object", "properties": {"question": {"type": "string"}}, "required": ["question"]}}},
-]
-
-async def solve_orchestrator(h: Harness, robot, tools, goal: str, scene: str, res: RunResult) -> None:
-    async def consult_planner(args: dict) -> str:
-        res.think_calls += 1
-        current = await h._call(robot, res, "get_scene", {})
-        msg = h.llm.chat([{"role": "system", "content": h._with_memory(PLANNER_PROMPT)},
-                          {"role": "user", "content": f"任务：{goal}\n问题：{args.get('question', '')}\n当前场景：{current}"}])
-        h._log(res, "think", tool="consult_planner", question=args.get("question"), answer=msg.content)
-        return msg.content or ""
-
-    async def verify(args: dict) -> str:
-        res.think_calls += 1
-        res.verifier_rounds += 1
-        current = await h._call(robot, res, "get_scene", {})
-        facts = (f"条件：{args.get('condition', '')}\n最新场景：{current}\n"
-                 f"已上报的不可行原因：{res.reported or '无'}\n"
-                 f"失败记录：{'；'.join(f'第{s}步 {t}: {c}' for s, t, c in res.failures) or '无'}")
-        msg = h.llm.chat([{"role": "system", "content": VERIFIER_FACTS_PROMPT}, {"role": "user", "content": facts}])
-        verdict = parse_json(msg.content or "") or {"passed": False, "reason": "verifier output unparsable"}
-        h._log(res, "verify", verdict=verdict, condition=args.get("condition"))
-        return json.dumps(verdict, ensure_ascii=False)
-
-    async def inspect_image(args: dict) -> str:
-        res.think_calls += 1
-        result = await h._call(robot, res, "look", {"camera": "top"}, raw=True)
-        image = next((c for c in result.content if getattr(c, "type", "") == "image"), None)
-        if image is None:
-            return "没有拿到相机画面"
-        data = image.data if isinstance(image.data, str) else base64.b64encode(image.data).decode()
-        mime = getattr(image, "mime_type", None) or "image/png"  # MCP SDK v2 fields are snake_case
-        msg = h.llm.chat([{"role": "user", "content": [
-            {"type": "text", "text": f"这是机械臂工作台的俯视相机画面。问题：{args.get('question', '')}"},
-            {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{data}"}}]}])
-        h._log(res, "think", tool="inspect_image", question=args.get("question"), answer=msg.content)
-        return msg.content or ""
-
-    handlers = {"consult_planner": consult_planner, "verify": verify, "inspect_image": inspect_image}
-    messages = [{"role": "system", "content": h._with_memory(EXECUTOR_PROMPT + ORCHESTRATOR_NOTE)},
-                {"role": "user", "content": f"任务：{goal}\n当前场景：{scene}"}]
-    res.final_text = await h._executor(robot, tools + THINK_TOOLS, messages, res, max_turns=h.max_turns + 10,
-                                       handlers=handlers)
-
-
 # ------------------------------------------------------------------------------------------------------ code
 
 MAX_PROGRAMS = 3
@@ -330,79 +202,6 @@ async def solve_code(h: Harness, robot, tools, goal: str, scene: str, res: RunRe
                          f"调用记录：{'；'.join(calls) or '无'}\n程序的 log：{'；'.join(notes) or '无'}\n最新场景：{after}\n"
                          "如果任务已经完成（或做不到的部分已经上报），只回答 DONE；否则写一个新程序，只做剩下的部分。"})
     res.final_text = f"programs: {MAX_PROGRAMS} (budget used)"
-
-
-# ------------------------------------------------------------------------------------------------------- dsh
-
-DSH_TOOLS = [
-    {"type": "function", "function": {"name": "todo_write", "description": "Replace the whole todo list.",
-     "parameters": {"type": "object", "properties": {"todos": {"type": "array", "items": {"type": "object", "properties": {
-         "content": {"type": "string"}, "status": {"type": "string", "enum": ["pending", "in_progress", "completed"]}},
-         "required": ["content", "status"]}}}, "required": ["todos"]}}},
-    {"type": "function", "function": {"name": "delegate", "description": "Run a self-contained task in a fresh subagent.",
-     "parameters": {"type": "object", "properties": {"task": {"type": "string"}}, "required": ["task"]}}},
-    {"type": "function", "function": {"name": "goal_update", "description": "Mark the goal complete or blocked.",
-     "parameters": {"type": "object", "properties": {"phase": {"type": "string", "enum": ["complete", "blocked"]},
-                                                     "message": {"type": "string"}}, "required": ["phase", "message"]}}},
-]
-MAX_GOAL_ROUNDS = 3
-KEEP_TOOL_RESULTS = 6  # compaction keeps the latest tool results whole and shrinks older ones
-SHRUNK_CHARS = 200
-
-
-async def solve_dsh(h: Harness, robot, tools, goal: str, scene: str, res: RunResult) -> None:
-    state = {"phase": "active", "rounds": 0, "todos": []}
-
-    async def todo_write(args: dict) -> str:
-        state["todos"] = list(args.get("todos") or [])
-        h._log(res, "todo", todos=state["todos"])
-        return "\n".join(f"[{t.get('status')}] {t.get('content')}" for t in state["todos"]) or "(empty)"
-
-    async def delegate(args: dict) -> str:
-        task = str(args.get("task", ""))
-        current = await h._call(robot, res, "get_scene", {})
-        h._log(res, "delegate", task=task, phase="start")
-        sub = [{"role": "system", "content": h._with_memory(EXECUTOR_PROMPT + SUB_EXECUTOR_NOTE)},
-               {"role": "user", "content": f"任务：{task}\n当前场景：{current}"}]
-        out = await h._executor(robot, tools, sub, res, max_turns=8)
-        h._log(res, "delegate", task=task, phase="end", result=out)
-        return out
-
-    async def goal_update(args: dict) -> str:
-        phase, message = args.get("phase"), str(args.get("message", ""))
-        if phase not in ("complete", "blocked"):
-            return "phase 只能是 complete 或 blocked"
-        state["phase"] = phase
-        h._log(res, "goal", phase=phase, message=message, round=state["rounds"])
-        if phase == "blocked":  # a blocked goal is the harness's report: infeasible orders count only when reported
-            await h._call(robot, res, "report_infeasible", {"reason": message})
-        return f"goal {phase}"
-
-    async def on_done() -> str | None:
-        if state["phase"] != "active" or state["rounds"] >= MAX_GOAL_ROUNDS:
-            return None
-        state["rounds"] += 1
-        h._log(res, "goal", phase="active", round=state["rounds"])
-        return (f"目标还没有标记完成（继续第 {state['rounds']}/{MAX_GOAL_ROUNDS} 轮）。目标：{goal}\n"
-                "继续工作；做完了调用 goal_update(phase=complete)，做不到调用 goal_update(phase=blocked)。")
-
-    def on_step(messages: list[dict]) -> None:
-        tool_idx = [i for i, m in enumerate(messages) if m.get("role") == "tool"]
-        shrunk = 0
-        for i in tool_idx[:-KEEP_TOOL_RESULTS]:
-            content = messages[i]["content"]
-            if len(content) > SHRUNK_CHARS + 40 and not content.endswith("[compacted]"):
-                messages[i] = {**messages[i], "content": content[:SHRUNK_CHARS] + " …[compacted]"}
-                shrunk += 1
-        if shrunk:
-            h._log(res, "compaction", shrunk=shrunk, kept=KEEP_TOOL_RESULTS)
-
-    handlers = {"todo_write": todo_write, "delegate": delegate, "goal_update": goal_update}
-    messages = [{"role": "system", "content": h._with_memory(EXECUTOR_PROMPT + DSH_NOTE)},
-                {"role": "user", "content": f"目标：{goal}\n当前场景：{scene}"}]
-    final = await h._executor(robot, tools + DSH_TOOLS, messages, res, max_turns=h.max_turns + 10,
-                              on_done=on_done, handlers=handlers, on_step=on_step)
-    res.final_text = f"goal {state['phase']} after {state['rounds']} continuation rounds: {final}"
 
 
 # ------------------------------------------------------------------------------------------------ world model
@@ -612,5 +411,4 @@ async def solve_world_model(h: Harness, robot, tools, goal: str, scene: str, res
                       + (f"; knocked over {broken}" if broken else ""))
 
 
-SOLVERS = {"closed_loop": solve_closed_loop, "hierarchical": solve_hierarchical, "orchestrator": solve_orchestrator,
-           "code": solve_code, "dsh": solve_dsh, "world_model": solve_world_model}
+SOLVERS = {"hierarchical": solve_hierarchical, "code": solve_code, "world_model": solve_world_model}

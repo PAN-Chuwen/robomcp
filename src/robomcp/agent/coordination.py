@@ -21,13 +21,12 @@ Each solver is `async (harness, robot, tools, goal, scene, res) -> None` and lea
 
 from __future__ import annotations
 
-import json
 import math
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from robomcp.agent.observation import parse_json, trays_in
-from robomcp.agent.prompts import CC_CRITIC, CC_PLANNER, CELL_NOTE, DAG_PLANNER, DIALOG_AGENT, EXECUTOR_PROMPT
+from robomcp.agent.prompts import CC_CRITIC, CC_PLANNER, DAG_PLANNER, DIALOG_AGENT
 from robomcp.robot.layouts import ARM_BASES, ARM_FACING
 from robomcp.server.tools import MOTION_TOOLS
 
@@ -61,7 +60,6 @@ def zone(p) -> str:
     """'lens' (both arms reach it), 'a' / 'b' (only that one), or 'none'."""
     who = [a for a in ARM_BASES if reaches(a, p)]
     return "lens" if len(who) > 1 else who[0] if who else "none"
-
 
 
 def target(tool: str, args: dict, scene: dict) -> tuple[float, float] | None:
@@ -152,7 +150,6 @@ def lens_conflict(actions: list[tuple[str, str, dict]], scene: dict) -> str | No
 # ------------------------------------------------------------------------------------------------ execution
 
 
-
 def _actions(raw) -> list[tuple[str, str, dict]]:
     """[{arm, tool, args}] from a model → (arm, tool, args), dropping malformed entries."""
     out = []
@@ -216,14 +213,6 @@ class History:
 
 
 # ------------------------------------------------------------------------------------------------- central
-
-
-async def solve_central(h: Harness, robot, tools, goal: str, scene: str, res: RunResult) -> None:
-    """One executor for both arms; parallel tool calls in one turn start together (run_parallel)."""
-    first = parse_json(scene)
-    messages = [{"role": "system", "content": EXECUTOR_PROMPT + CELL_NOTE},
-                {"role": "user", "content": f"任务：{goal}\n谁够得到什么（代码算的）：\n{facts(first)}"}]
-    res.final_text = await h._executor(robot, tools, messages, res)
 
 
 # ----------------------------------------------------------------------------------------- central_critique
@@ -453,5 +442,5 @@ async def solve_dag(h: Harness, robot, tools, goal: str, scene: str, res: RunRes
     res.final_text = "(max waves reached, stopped)"
 
 
-SOLVERS = {"central": solve_central, "central_critique": solve_central_critique, "dialog": solve_dialog,
+SOLVERS = {"central_critique": solve_central_critique, "dialog": solve_dialog,
            "dag": solve_dag}
