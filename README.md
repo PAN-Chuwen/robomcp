@@ -138,6 +138,25 @@ was checked on seeds already seen. So the code was frozen (`e58b7d3`) and compar
 - **On kitting-hard, a task suite that existed before world_model, it ties verify** with about 500× fewer prompt tokens: the model is asked to read the order, and code does the rest.
 - **Several failures share a seed across harnesses**: hidden seed 18 (world_model and hierarchical; a box stands next to the cup, and world_model's picks were blocked 4 times, though verify got through) and clutter_order seed 11 (three of the four). That points partly at the scene generator, which has no reachability or clearance check yet. Those seeds were kept in.
 
+**7. Lessons learned across episodes.** `robomcp-agent learn` ran verify on clutter seeds 1–3 (12 episodes,
+colour-depth camera), distilled lessons from each episode that failed or needed recovery, and merged them. The bank
+settled at two lessons after the fourth episode: clear blockers from the outside in and keep the entrance free; when
+the target is not in view but something could cover it, lift the cover before reporting the item missing. The bank
+was frozen into an agent version (`memory.lessons`, read-only during the eval) and run on the same fresh seeds as
+section 6, next to a plain verify run on the same day and the same code.
+
+| Task (seeds 11–20) | verify, same day | verify + 2 lessons | Tokens / episode |
+|---|---|---|---|
+| hidden_plain | 0/10 | **10/10** | 7k → 44k |
+| unblock | 8/10 | **10/10** | 147k → 86k |
+| clutter_order | 8/10 | **9/10** | 343k → 133k |
+| hidden | 10/10 | 10/10 | 77k → 50k |
+| **Total** | 26/40 | **39/40** | 144k → 78k |
+
+Paired: 13 to 0, p = 0.0002. The same-day verify run matches the previous day's (26/40 vs 27/40, 2 to 3, p = 1).
+The lessons came from the same four tasks on other seeds, and the second one is close to the hidden_plain solution
+written down; this shows transfer across seeds, not across tasks. world_model reaches 38/40 at 0.45k tokens.
+
 Caveats: one model, small samples, synthetic scenes. Treat these numbers as a direction, not a benchmark.
 
 ## Run
