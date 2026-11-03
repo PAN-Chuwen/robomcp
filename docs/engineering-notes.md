@@ -836,7 +836,7 @@ sim worker 每个 episode 一个进程，环境通过 MCP 对外，外部 agent 
 
 ### 43. 双臂 MCP 工具：锁步时钟放进 server，一个挂住的测试和一个回放 bug
 
-- **我的问题**："okay go build the challenging tasks first"
+- **我的问题**："spawn agents to get the job done. for more complex scenario, plan first, give me concrete scenario scene"（多臂协作的服务端部分：两条臂各自调用工具、在同一个时钟上并行）
 - **一开始的方案**：计划第 2 步，把第 41 条的调度器接到 MCP 工具上：每个技能工具加 `arm` 参数，新增 `park`、`wait`；server 里一个 `Clock`，按 `reset_scene(groups=…)` 把臂分给 agent（组）。规则：只要有一个组还在"思考"（没有调用在排队或在跑、也没 `end_agent`），物理就不走；所有组都提交了下一个调用时才开一"轮"，按组号顺序在同一步开始，然后逐 tick 推进，直到某个调用结束、它的组重新进入思考。单臂场景走原来的同步路径（`Clock._run_alone`）。中央 agent 一条消息里的多个工具调用由 harness 合成一个 `run_parallel`，结束时调 `end_agent`；harness 把这两个工具藏起来。makespan 记为 `sim_seconds`。
 - **遇到的问题**：
   - 墙钟时间决定结果：如果请求到了就跑，两只臂永远不会同时动，而且结果取决于模型和网络延迟，回放不可能对上。
