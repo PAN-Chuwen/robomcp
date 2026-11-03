@@ -54,7 +54,8 @@ RELEASE_GAP = 0.003
 # Placement slots inside the tray, as fractions of its inner half-width (0.018 m in the 8 cm tray).
 TRAY_SLOTS = [(0.45, 0.45), (-0.45, -0.45), (0.45, -0.45), (-0.45, 0.45)]
 SCENES = {"tabletop": "scene.xml", "kitting": "kitting.xml", "clutter": "clutter.xml", "cell": "cell.xml",
-          "cell_weights": "cell_weights.xml", "cell_rake": "cell_rake.xml", "cell_drawer": "cell_drawer.xml"}
+          "cell_weights": "cell_weights.xml", "cell_rake": "cell_rake.xml", "cell_drawer": "cell_drawer.xml",
+          "cell_hanoi": "cell_hanoi.xml"}
 # Skills the lockstep scheduler can start (TabletopSim.start): each has a `<name>_steps` generator.
 SKILLS = {"pick", "place", "place_in_tray", "move_to", "set_gripper", "go_home", "look_pose",
           "grip_handle", "pull", "release", "place_on", "weigh", "rake"}
@@ -235,13 +236,15 @@ class TabletopSim:
         self.objects = [self.model.body(i).name for i in range(self.model.nbody)
                         if self.model.body_jntnum[i] and self.model.jnt_type[self.model.body_jntadr[i]] == free]
         # Trays / totes: inner half-width, floor top and wall top, from their geoms. The primary one ("tray", or the
-        # first) is what place_in_tray uses by default and what single-container scenes report as `tray`.
+        # first) is what place_in_tray uses by default and what single-container scenes report as `tray`. A scene may
+        # have none (Hanoi: pegs only); place_in_tray then fails with unknown_object.
         self.containers = self._find_containers()
         self.drawers = self._find_drawers()
         self.cell_rules = len(self.arms) > 1  # shifted grasp and stack-aware carry hover (see FIXED_JAW_M)
-        primary = self.containers.get(TRAY_NAME) or next(iter(self.containers.values()))
-        self.tray_name = primary.name
-        self.tray_half, self.tray_floor_z, self.tray_wall_z = primary.half, primary.floor_z, primary.wall_z
+        primary = self.containers.get(TRAY_NAME) or next(iter(self.containers.values()), None)
+        self.tray_name = primary.name if primary else ""
+        self.tray_half, self.tray_floor_z, self.tray_wall_z = ((primary.half, primary.floor_z, primary.wall_z)
+                                                               if primary else (0.0, 0.0, 0.0))
         self.record = record
         self.frames: list[np.ndarray] = []
         # Live view: when ROBOMCP_LIVE_DIR is set, the latest frame is written there as frame.jpg for the web console.
@@ -325,8 +328,6 @@ class TabletopSim:
             found[name] = Container(name, b, float(m.geom_size[floor][0]) - 0.002,
                                     float(m.geom_pos[floor][2] + m.geom_size[floor][2]),
                                     float(max(m.geom_pos[g][2] + m.geom_size[g][2] for g in geoms)))
-        if not found:
-            raise ValueError(f"scene {self.scene!r} has no tray (a body with a geom named <body>_floor)")
         return found
 
     def _find_drawers(self) -> dict[str, Drawer]:

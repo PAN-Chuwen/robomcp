@@ -70,8 +70,26 @@ def drawer_layout(rng: random.Random) -> Layout:
             "red_cube": (rng.uniform(x0, x1), rng.uniform(y0, y1), rng.uniform(-math.pi, math.pi))}
 
 
+# Hanoi (cell_hanoi.xml, probe hard1/hanoi.py): the stack on A's peg, each block jittered +-3 mm and turned square to
+# A's jaws +-10 deg, 0.5 mm apart; largest first. 10 / 10 solved over that jitter.
+HANOI_BLOCKS = (("blue_block", 0.034), ("green_block", 0.028), ("orange_block", 0.022))
+PEG_A, PEG_LENS, PEG_B, RELAY_SPOT = (0.12, 0.17), (0.245, 0.0), (0.43, -0.17), (0.305, 0.0)
+
+
+def hanoi_layout(rng: random.Random) -> Layout:
+    """The three blocks stacked on A's peg, largest at the bottom."""
+    square = math.atan2(PEG_A[1], PEG_A[0])
+    layout, z = {}, 0.0
+    for name, size in HANOI_BLOCKS:
+        layout[name] = (PEG_A[0] + rng.uniform(-0.003, 0.003), PEG_A[1] + rng.uniform(-0.003, 0.003),
+                        square + math.radians(rng.uniform(-10, 10)), z + 0.0005)
+        z += size + 0.0005
+    return layout
+
+
 LAYOUTS: dict[str, Callable[[random.Random], Layout]] = {
-    "cell_weights": weights_layout, "cell_rake": rake_layout, "cell_drawer": drawer_layout}
+    "cell_weights": weights_layout, "cell_rake": rake_layout, "cell_drawer": drawer_layout,
+    "cell_hanoi": hanoi_layout}
 
 
 def scene_layout(scene: str, seed: int) -> Layout | None:
