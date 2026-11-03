@@ -25,14 +25,18 @@ robomcp/
 │   ├── test_architectures.py       # code, dsh, hierarchical and world_model driven by a scripted model
 │   ├── test_clutter.py             # a cup hides an item until lifted; a box behind an item must be moved first
 │   ├── test_kitting.py             # cluttered layouts, orders checked from truth, infeasible needs a report
+│   ├── test_multi_arm.py           # two-arm cell: per-arm IK reach, scheduler (simultaneous, deterministic,
+│                                   #   arm_busy), handover through the lens, arm-arm contacts
 │   ├── test_perception.py          # camera estimates, hidden objects absent, seeded sensor error
 │   ├── test_replay.py              # replay reproduces scripted runs (also noisy camera), flags divergence
 │   ├── test_scene_export.py        # 3D replay geometry covers every logged body
 │   ├── test_safety.py              # gate blocks unsafe coordinates before anything moves
 │   └── test_sim.py                 # grasp signal, failure codes, stall detection, IK budget, contacts
 └── src/robomcp/
-    ├── sim.py                      # TabletopSim: scenes (tabletop | kitting | clutter), mink IK, pick/place skills,
-    │                               #   stall detection, contact monitor, pose track, look pose, rendering,
+    ├── sim.py                      # TabletopSim: scenes (tabletop | kitting | clutter | cell), arms as objects (Arm:
+    │                               #   prefix, base pose, qpos/ctrl addresses), mink IK in the arm's frame, pick/place
+    │                               #   skills as step generators + lockstep scheduler (start / advance, Job), stall
+    │                               #   detection, contact monitor (arm-arm too), pose track, look pose, rendering,
     │                               #   live frames, real-time pacing, failure injection (legacy slip)
     ├── perception.py               # Perception seam: oracle | seg-depth | colour-depth (top RGB-D camera)
     ├── server.py                   # MCP server (MCPServer, stdio): 12 async tools; writes the episode log
@@ -40,7 +44,9 @@ robomcp/
     ├── scene_export.py             # visual geometry (scene.json + meshes.bin) for the web 3D replay
     ├── model/                      # SO-101 MJCF + STL meshes (MuJoCo Menagerie, Apache-2.0); scene.xml
     │                               #   (three cubes, tray), kitting.xml (cubes, can, soap, walled tote), clutter.xml
-    │                               #   (kitting + a tall box that blocks the jaw, an upside-down cup that hides an item)
+    │                               #   (kitting + a tall box that blocks the jaw, an upside-down cup that hides an item),
+    │                               #   cell.xml (two SO-101 attached as a_ / b_ facing each other 0.55 m apart, cubes in
+    │                               #   A's region, walled tote in B's)
     └── agent/
         ├── llm.py                  # OpenAI-compatible client (DeepSeek / Gemini), token + cache accounting
         ├── harness.py              # Harness: executor loop, planner and verifier sub-agents, traces; config axes
@@ -174,7 +180,8 @@ API key: `DEEPSEEK_API_KEY` or `GEMINI_API_KEY` in `.env` (gitignored); on macOS
   scene again before accepting "done"), `recovery` (`free` | `guided`: hint per failure code). See `harness.AXES`.
   `executor_model` (a model name) runs the executor loop on a second model; planner, verifier and reflector stay on
   the main one.
-- Env read by the server: `ROBOMCP_SCENE` (`tabletop` | `kitting` | `clutter`), `ROBOMCP_PERCEPTION` (`oracle` | `seg-depth` |
+- Env read by the server: `ROBOMCP_SCENE` (`tabletop` | `kitting` | `clutter`; `cell` loads the two-arm sim, but the
+  tools are not arm-aware yet), `ROBOMCP_PERCEPTION` (`oracle` | `seg-depth` |
   `colour-depth`), `ROBOMCP_DEPTH_NOISE_M`, `ROBOMCP_EXTRINSIC` (`dx,dy,dz,yaw_deg`), `ROBOMCP_LIVE_DIR` (write live
   frames + real-time pacing), `ROBOMCP_SLIP` (failure probability), `ROBOMCP_SLIP_MODE` (`immediate` | `delayed`).
   With a camera, `get_scene` first moves the arm to its look pose; hidden objects are absent from observations.
@@ -206,6 +213,12 @@ API key: `DEEPSEEK_API_KEY` or `GEMINI_API_KEY` in `.env` (gitignored); on macOS
   body's world pose during that call (`pose_bodies` in the header), which the 3D replay animates. Every robot call in the harness must go through `Harness._call`, or step numbers stop matching.
 - Tools return observations (`sim.observe()`); ground truth (`sim.truth()`) is only for scoring, replay and failure injection. Skills aim at `perceived_state`, never `object_state`.
 - MuJoCo rendering must run on the main thread: keep MCP tools `async`. Sync tools run in worker threads and rendering hangs.
+- Sim skills are step generators (`pick_steps(arm, …)` etc.: set that arm's controls, `yield` once per physics step,
+  never call `mj_step`). The synchronous methods (`pick`, `place_in_tray`, …, optional `arm=`, default the first arm)
+  drive one to completion in the old stepping order, so single-arm episode logs replay unchanged; `start(arm, skill)`
+  + `advance(until=…)` run several arms on one clock. A new motion must be a `*_steps` generator, or it cannot run
+  alongside another arm. Arm keys: `a` (single-arm scenes, prefix ""), `a` / `b` in the cell (prefixes `a_` / `b_`).
+  Multi-arm `observe()` / `truth()` carry `grippers: {key: …}` instead of `gripper`; idle arms park at `LOOK_Q`.
 - MCP SDK v2 exposes tool schemas as `input_schema` (not `inputSchema`).
 - `reset(seed)` seeds the failure-injection RNG; same seed + same actions reproduce the same failures (seed 1 slips on the first placement — used for demos).
 - When changing harness prompts or tools, rerun the eval in both the ideal and the delayed-failure setting and report the numbers as they are.
