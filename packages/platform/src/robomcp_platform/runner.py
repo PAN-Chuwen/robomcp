@@ -69,7 +69,8 @@ def resolve_task(task: dict[str, Any]):
 def env_metrics(log: list[dict[str, Any]]) -> dict[str, Any]:
     """Physical facts of an episode from its episode log: failure codes the tools returned, arm contacts,
     the worst IK residual and joint lag, and how far the gripper travelled. Logs written before events and
-    poses existed give zeros."""
+    poses existed give zeros. sim_seconds: the lockstep clock when the last call returned (older logs: the last
+    gripper pose frame)."""
     header, steps = log[0], [r for r in log[1:] if r.get("kind") == "step"]
     failures: dict[str, int] = {}
     for r in steps:
@@ -87,6 +88,9 @@ def env_metrics(log: list[dict[str, Any]]) -> dict[str, Any]:
             if last is not None:
                 path += sum((a - b) ** 2 for a, b in zip(p, last)) ** 0.5
             last, sim_s = p, frame[0]
+    ends = [r["end_step"] for r in steps if "end_step" in r]
+    if ends and header.get("timestep"):
+        sim_s = round(max(ends) * header["timestep"], 3)
     return {
         "blocked_actions": failures.get("gate_blocked", 0),
         "failures": failures,
