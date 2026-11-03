@@ -1,4 +1,9 @@
-"""MuJoCo tabletop simulation of an SO-101 arm with pick/place skills."""
+"""MuJoCo tabletop simulation of one or more SO-101 arms with pick/place skills.
+
+Skills are step generators: each sets an arm's controls and yields once per physics step, so a lockstep scheduler
+(`start` / `advance`) can move several arms on one clock. The synchronous methods (`pick`, `place_in_tray`, ...)
+run one skill to completion and step physics in exactly the order the single-arm code always did.
+"""
 
 from __future__ import annotations
 
@@ -8,7 +13,9 @@ import logging
 import os
 import random
 import time
-from dataclasses import dataclass
+from collections.abc import Generator
+from dataclasses import dataclass, field
+from typing import Any, Literal
 from pathlib import Path
 
 import mink
@@ -47,6 +54,8 @@ RELEASE_GAP = 0.003
 # Placement slots inside the tray, as fractions of its inner half-width (0.018 m in the 8 cm tray).
 TRAY_SLOTS = [(0.45, 0.45), (-0.45, -0.45), (0.45, -0.45), (-0.45, 0.45)]
 SCENES = {"tabletop": "scene.xml", "kitting": "kitting.xml", "clutter": "clutter.xml"}
+# Skills the lockstep scheduler can start (TabletopSim.start): each has a `<name>_steps` generator.
+SKILLS = {"pick", "place", "place_in_tray", "move_to", "set_gripper", "go_home", "look_pose"}
 POSE_EVERY = 8  # physics steps between pose frames: 25 Hz at the 5 ms timestep
 # A joint that ends a move this far from its target was stopped by something. Free moves end within
 # 0.0007 rad, scraping a wall 0.0023 rad, a blocked approach 0.22-0.44 rad short.
@@ -67,12 +76,65 @@ class SkillError(RuntimeError):
     """A skill could not be executed. `code` names the cause for harnesses and evals:
 
     unknown_object, not_detected, already_holding, not_holding, grasp_missed, dropped,
-    tray_full, unreachable (no IK solution within IK_MAX_RESIDUAL_M), blocked (the arm stalled).
+    tray_full, unreachable (no IK solution within IK_MAX_RESIDUAL_M), blocked (the arm stalled),
+    arm_busy (a skill was started on an arm that is still running one), unknown_arm.
     """
 
     def __init__(self, message: str, code: str):
         super().__init__(message)
         self.code = code
+
+
+Steps = Generator[int, None, Any]  # a skill's motion: yields once per physics step it needs, returns its result
+
+
+@dataclass
+class Arm:
+    """One SO-101 in the scene. Single-arm scenes include so101.xml unprefixed: one arm, key "a", prefix "".
+    Multi-arm scenes attach it with prefixes "a_", "b_", ...: keys "a", "b", ... The base pose comes from the
+    model (the world pose of the arm's base body); IK targets are taken into this frame."""
+
+    key: str
+    prefix: str
+    base: np.ndarray  # world position of the base body
+    yaw: float  # heading of the base body about world z (rad)
+    qadr: list[int]  # qpos addresses of ARM_JOINTS
+    grip_qadr: int
+    ctrl: slice  # this arm's 5 joint actuators
+    grip_ctrl: int  # its gripper actuator
+    site: int  # gripperframe site id
+    bodies: set[int]  # base and everything below it (contact monitor, camera self-filter)
+    touch_ok: str | None = None  # the object this arm's current skill grasps or carries (not a contact to report)
+
+    def to_local(self, p: np.ndarray) -> np.ndarray:
+        """World point → this arm's base frame."""
+        if self.yaw == 0.0 and not self.base.any():
+            return p  # base at the origin (every single-arm scene): targets pass through untouched, bit for bit
+        c, s = np.cos(self.yaw), np.sin(self.yaw)
+        d = p - self.base
+        return np.array([c * d[0] + s * d[1], -s * d[0] + c * d[1], d[2]])
+
+
+@dataclass
+class Job:
+    """A skill running on one arm under the lockstep scheduler (`TabletopSim.start`). When `done`, either
+    `result` holds the skill's return value or `error` the SkillError it raised."""
+
+    arm: str
+    skill: str
+    args: tuple
+    start_step: int
+    steps: Steps = field(repr=False)
+    done: bool = False
+    end_step: int | None = None
+    result: Any = None
+    error: SkillError | None = None
+
+    def outcome(self) -> Any:
+        """The skill's return value; raises its SkillError if it failed."""
+        if self.error is not None:
+            raise self.error
+        return self.result
 
 
 class TabletopSim:
@@ -85,9 +147,9 @@ class TabletopSim:
         self._ik_model = mujoco.MjModel.from_xml_path(str(MODEL_DIR / "so101.xml"))
         self._ik_config = mink.Configuration(self._ik_model)
         self._ik_limits = [mink.ConfigurationLimit(self._ik_model)]
-        self._site = "gripperframe"
-        self._arm_qadr = [self.model.joint(j).qposadr[0] for j in ARM_JOINTS]
-        self._grip_qadr = self.model.joint("gripper").qposadr[0]
+        self.arms: dict[str, Arm] = self._find_arms()
+        self._arm_of_body = {b: a for a in self.arms.values() for b in a.bodies}
+        self._jobs: list[Job] = []  # running skills under the lockstep scheduler, in start order
         free = mujoco.mjtJoint.mjJNT_FREE
         self.objects = [self.model.body(i).name for i in range(self.model.nbody)
                         if self.model.body_jntnum[i] and self.model.jnt_type[self.model.body_jntadr[i]] == free]
@@ -128,17 +190,56 @@ class TabletopSim:
         self.pose_bodies = [self.model.body(i).name for i in range(1, self.model.nbody)]
         self._pose_frames: list[list[float]] | None = None
         # Contact monitor (ground truth, for the episode log): arm bodies touching anything other than the object
-        # the current skill is meant to touch. The agent never sees these; it only feels a stall (`blocked`).
-        base = self.model.body("base").id
-        self.arm_bodies = {i for i in range(self.model.nbody) if self._descends(i, base)}
-        self._touch_ok: str | None = None  # the object the current skill grasps or carries
+        # that arm's current skill is meant to touch, and (multi-arm) one arm touching another. The agent never
+        # sees these; it only feels a stall (`blocked`), and two arms can collide at 200 N without one.
+        self.arm_bodies = set(self._arm_of_body)
         self._events = self._new_events()
         self._rng = random.Random(0)
         self._renderer = mujoco.Renderer(self.model, height=render_size[1], width=render_size[0])
         self._cam = mujoco.MjvCamera()
-        self._cam.lookat[:] = [0.18, 0.05, 0.04]
-        self._cam.distance, self._cam.azimuth, self._cam.elevation = 0.55, 210, -30
+        if len(self.arms) == 1:
+            self._cam.lookat[:] = [0.18, 0.05, 0.04]
+            self._cam.distance, self._cam.azimuth, self._cam.elevation = 0.55, 210, -30
+        else:
+            self._cam.lookat[:] = [*np.mean([a.base[:2] for a in self.arms.values()], axis=0), 0.04]
+            self._cam.distance, self._cam.azimuth, self._cam.elevation = 0.85, 240, -35
         self.reset()
+
+    def _find_arms(self) -> dict[str, Arm]:
+        """Every SO-101 in the model, found by its shoulder_pan joint; prefix "" → key "a", "b_" → "b"."""
+        m = self.model
+        mujoco.mj_kinematics(m, self.data)  # base poses (the bases have no joints, so qpos does not matter)
+        arms: dict[str, Arm] = {}
+        for j in range(m.njnt):
+            name = m.joint(j).name
+            if not name.endswith("shoulder_pan"):
+                continue
+            prefix = name[: -len("shoulder_pan")]
+            key = prefix.rstrip("_") or "a"
+            base = m.body(prefix + "base").id
+            joints = [m.joint(prefix + n).id for n in [*ARM_JOINTS, "gripper"]]
+            act = {int(m.actuator_trnid[i, 0]): i for i in range(m.nu)}
+            ctrl = [act[jid] for jid in joints]
+            if ctrl != list(range(ctrl[0], ctrl[0] + 6)):
+                raise ValueError(f"arm {key!r}: actuators are not contiguous in joint order: {ctrl}")
+            rot = self.data.xmat[base].reshape(3, 3)
+            arms[key] = Arm(key, prefix, self.data.xpos[base].copy(), float(np.arctan2(rot[1, 0], rot[0, 0])),
+                            [int(m.jnt_qposadr[jid]) for jid in joints[:5]], int(m.jnt_qposadr[joints[5]]),
+                            slice(ctrl[0], ctrl[0] + 5), ctrl[5], m.site(prefix + "gripperframe").id,
+                            {i for i in range(m.nbody) if self._descends(i, base)})
+        if not arms:
+            raise ValueError(f"scene {self.scene!r} has no SO-101 arm")
+        return arms
+
+    def _arm(self, arm: str | Arm | None = None) -> Arm:
+        """None → the first arm (the only one in single-arm scenes)."""
+        if isinstance(arm, Arm):
+            return arm
+        if arm is None:
+            return next(iter(self.arms.values()))
+        if arm not in self.arms:
+            raise SkillError(f"unknown arm {arm!r}, arms: {sorted(self.arms)}", "unknown_arm")
+        return self.arms[arm]
 
     # ------------------------------------------------------------------ state
 
@@ -147,15 +248,22 @@ class TabletopSim:
         self._rng = random.Random(seed)
         self._pending_bounce = None
         self._packed, self._pending_coworker = [], None
-        self._touch_ok = None
+        for job in self._jobs:
+            job.steps.close()
+        self._jobs = []
         self._seen.clear()
         self.perception.reset(seed)
         self.reported_infeasible: str | None = None  # set by the report_infeasible tool, read by task checks
         mujoco.mj_resetData(self.model, self.data)
-        self.data.qpos[self._arm_qadr] = HOME_Q
-        self.data.qpos[self._grip_qadr] = GRIPPER_OPEN
-        self.data.ctrl[:5] = HOME_Q
-        self.data.ctrl[5] = GRIPPER_OPEN
+        # With two arms, an idle arm parks upright: at HOME_Q it was in the partner's way (5 / 20 handover
+        # placements blocked, arm-arm contact up to 27 N); at LOOK_Q 20 / 20 (docs/multi-arm-plan.md).
+        park = HOME_Q if len(self.arms) == 1 else LOOK_Q
+        for arm in self.arms.values():
+            arm.touch_ok = None
+            self.data.qpos[arm.qadr] = park
+            self.data.qpos[arm.grip_qadr] = GRIPPER_OPEN
+            self.data.ctrl[arm.ctrl] = park
+            self.data.ctrl[arm.grip_ctrl] = GRIPPER_OPEN
         for name, pose in (layout or {}).items():
             x, y, yaw = (*pose, 0.0)[:3]
             adr = self.model.joint(self.model.body(name).jntadr[0]).qposadr[0]
@@ -230,27 +338,33 @@ class TabletopSim:
             raise SkillError(f"no object '{name}' detected, detected: {sorted(seen)}", "not_detected")
         return self._state(name, seen.get(name, self._seen.get(name)))
 
-    def _scene(self, states: list[ObjectState], holding: str | bool | None) -> dict:
+    def _scene(self, states: list[ObjectState], holding: dict[str, str | bool | None]) -> dict:
+        """Single-arm scenes: one `gripper` entry, as always. Multi-arm scenes: `grippers` by arm key and no
+        `gripper`, so nothing written for one arm silently reads arm "a" as the gripper."""
         tray = self.data.xpos[self.model.body(TRAY_NAME).id]
         objects = [vars(s) for s in states]
         # Derived relation computed in code: models misjudge distances when comparing raw coordinates.
         for o in objects:
             o["distance_to_tray_m"] = round(float(np.hypot(o["position"][0] - tray[0], o["position"][1] - tray[1])), 3)
-        return {
+        grippers = {k: {"position": tuple(round(float(v), 4) for v in self.tip_position(a)),
+                        "opening": round(float(self.data.qpos[a.grip_qadr]), 3),
+                        "holding": holding[k]} for k, a in self.arms.items()}
+        scene = {
             "objects": objects,
             "tray": {"position": tuple(round(float(v), 4) for v in tray), "size_m": round(2 * self.tray_half + 0.004, 3)},
-            "gripper": {
-                "position": tuple(round(float(v), 4) for v in self.tip_position()),
-                "opening": round(float(self.data.qpos[self._grip_qadr]), 3),
-                "holding": holding,
-            },
         }
+        if len(grippers) == 1:
+            scene["gripper"] = next(iter(grippers.values()))
+        else:
+            scene["grippers"] = grippers
+        return scene
 
     def observe(self) -> dict:
         """The agent's view: what perception sees now, and proprioception (holding is a bool: the gripper cannot
         tell what). Objects the camera cannot see are absent; camera modes add each object's visible fraction."""
         seen = self._detect()
-        scene = self._scene([self._state(n, p) for n, p in seen.items()], self.gripper_holding())
+        scene = self._scene([self._state(n, p) for n, p in seen.items()],
+                            {k: self.gripper_holding(k) for k in self.arms})
         details = getattr(self.perception, "last", {})
         for o in scene["objects"]:
             if o["name"] in details:
@@ -259,19 +373,20 @@ class TabletopSim:
 
     def truth(self) -> dict:
         """The true scene, same shape as observe(); holding names the object."""
-        return {**self._scene([self.object_state(n) for n in self.objects], self.held_object()),
+        return {**self._scene([self.object_state(n) for n in self.objects], {k: self.held_object(k) for k in self.arms}),
                 "reported_infeasible": self.reported_infeasible}
 
-    def tip_position(self) -> np.ndarray:
-        return self.data.site_xpos[self.model.site(self._site).id].copy()
+    def tip_position(self, arm: str | Arm | None = None) -> np.ndarray:
+        return self.data.site_xpos[self._arm(arm).site].copy()
 
-    def gripper_holding(self) -> bool:
+    def gripper_holding(self, arm: str | Arm | None = None) -> bool:
         """Proprioceptive grasp signal: a closed jaw that stalled before fully closing is holding something."""
-        return bool(self.data.ctrl[5] == GRIPPER_CLOSED and self.data.qpos[self._grip_qadr] > GRIPPER_HOLDING_MIN)
+        a = self._arm(arm)
+        return bool(self.data.ctrl[a.grip_ctrl] == GRIPPER_CLOSED and self.data.qpos[a.grip_qadr] > GRIPPER_HOLDING_MIN)
 
-    def held_object(self) -> str | None:
-        """Ground truth: which object is in the gripper."""
-        tip = self.tip_position()
+    def held_object(self, arm: str | Arm | None = None) -> str | None:
+        """Ground truth: which object is in the arm's gripper."""
+        tip = self.tip_position(arm)
         for n in self.objects:
             p = self.data.xpos[self.model.body(n).id]
             if np.linalg.norm(p - tip) < 0.03 and p[2] > self.half_height(n) + 0.013:
@@ -280,21 +395,27 @@ class TabletopSim:
 
     # ------------------------------------------------------------- kinematics
 
-    def solve_ik(self, position, yaw: float | None = None, iters: int = 300) -> np.ndarray:
-        """Joint angles that put the gripper tip at `position`, pointing straight down."""
+    def solve_ik(self, position, yaw: float | None = None, iters: int = 300,
+                 arm: str | Arm | None = None) -> np.ndarray:
+        """Joint angles that put the arm's gripper tip at world `position`, pointing straight down.
+
+        The target is taken into the arm's base frame and solved on the bare so101 model, so every arm shares one
+        IK model. `yaw` is the jaw heading in the world; by default it points away from the arm's base."""
+        a = self._arm(arm)
         position = np.asarray(position, dtype=float)
-        theta = np.arctan2(position[1], position[0]) if yaw is None else yaw
+        local = a.to_local(position)
+        theta = np.arctan2(local[1], local[0]) if yaw is None else yaw - a.yaw
         x_axis = np.array([0.0, 0.0, -1.0])
         y_axis = np.array([-np.sin(theta), np.cos(theta), 0.0])
         rot = np.column_stack([x_axis, y_axis, np.cross(x_axis, y_axis)])
-        target = mink.SE3.from_rotation_and_translation(mink.SO3.from_matrix(rot), position)
+        target = mink.SE3.from_rotation_and_translation(mink.SO3.from_matrix(rot), local)
 
         q = np.zeros(self._ik_model.nq)
-        q[:5] = self.data.qpos[self._arm_qadr]
+        q[:5] = self.data.qpos[a.qadr]
         self._ik_config.update(q)
         # 5 DOF cannot hold "straight down" at every yaw; a low orientation weight trades a few degrees of tilt
         # for millimetres of position, which is what a grasp needs (0.2 left up to 9.9 mm, 0.05 leaves <= 5.5 mm).
-        task = mink.FrameTask(self._site, "site", position_cost=1.0, orientation_cost=0.05)
+        task = mink.FrameTask("gripperframe", "site", position_cost=1.0, orientation_cost=0.05)
         task.set_target(target)
         posture = mink.PostureTask(self._ik_model, cost=1e-3)
         posture.set_target(np.r_[HOME_Q, GRIPPER_OPEN])
@@ -314,10 +435,105 @@ class TabletopSim:
 
     # ----------------------------------------------------------------- motion
 
-    def _settle(self, steps: int) -> None:
-        for i in range(steps):
+    def _drive(self, steps: Steps) -> Any:
+        """Run one skill to completion on its own: a physics step for every yield. With one arm this steps in
+        exactly the order the pre-scheduler code did (set controls, mj_step, _on_step(i)), so old logs replay."""
+        while True:
+            try:
+                i = next(steps)
+            except StopIteration as done:
+                return done.value
             mujoco.mj_step(self.model, self.data)
             self._on_step(i)
+
+    def _run_skill(self, arm: Arm, skill: str, steps: Steps) -> Any:
+        """A synchronous skill call. While other arms are moving under the scheduler it joins them on the shared
+        clock (and waits for this skill only); otherwise it runs alone."""
+        if self._jobs:
+            job = self._add_job(arm, skill, (), steps)
+            self.advance(until=job)
+            return job.outcome()
+        return self._drive(steps)
+
+    @staticmethod
+    def _settle_steps(steps: int) -> Steps:
+        for i in range(steps):
+            yield i
+
+    def _settle(self, steps: int) -> None:
+        """Step physics with every control held (no scheduler: for reset, injected failures and probes)."""
+        self._drive(self._settle_steps(steps))
+
+    # -------------------------------------------------------------- scheduler
+
+    @property
+    def step_count(self) -> int:
+        """Physics steps since reset: the shared clock."""
+        return int(round(self.data.time / self.model.opt.timestep))
+
+    @property
+    def jobs(self) -> list[Job]:
+        """Skills still running, in start order."""
+        return list(self._jobs)
+
+    def start(self, arm: str, skill: str, *args: Any, **kwargs: Any) -> Job:
+        """Start `skill` (pick, place, place_in_tray, move_to, set_gripper, go_home, look_pose) on `arm` at the
+        current step. Nothing moves until `advance`; jobs started before the same `advance` move together.
+        One job per arm: starting another on a busy arm raises SkillError `arm_busy`."""
+        a = self._arm(arm)
+        make = getattr(self, f"{skill}_steps", None) if skill in SKILLS else None
+        if make is None:
+            raise ValueError(f"unknown skill {skill!r}: {sorted(SKILLS)}")
+        return self._add_job(a, skill, args, make(a, *args, **kwargs))
+
+    def _add_job(self, arm: Arm, skill: str, args: tuple, steps: Steps) -> Job:
+        busy = next((j for j in self._jobs if j.arm == arm.key), None)
+        if busy is not None:
+            steps.close()
+            raise SkillError(f"arm {arm.key} is busy: {busy.skill} started at step {busy.start_step} is still "
+                             "running", "arm_busy")
+        job = Job(arm.key, skill, args, self.step_count, steps)
+        self._jobs.append(job)
+        return job
+
+    def advance(self, until: Job | Literal["any", "all"] = "any", max_steps: int | None = None) -> list[Job]:
+        """Run the lockstep clock: each tick advances every running job by one step (in start order), then steps
+        physics once. Stops when `until` finishes ("any": the first job to finish; "all": every job), or after
+        `max_steps` physics steps; with no job running and `max_steps` given, time just passes. Returns the jobs
+        that finished, each with its result or SkillError. Deterministic: the same jobs started at the same steps
+        give the same trajectories."""
+
+        def reached() -> bool:
+            if isinstance(until, Job):
+                return until.done
+            return bool(finished) if until == "any" else not self._jobs
+
+        finished: list[Job] = []
+        if not self._jobs:  # nothing running: time just passes
+            for _ in range(max_steps or 0):
+                self._physics_step()
+            return finished
+        stepped = 0
+        while self._jobs and not reached() and (max_steps is None or stepped < max_steps):
+            for job in list(self._jobs):
+                try:
+                    next(job.steps)
+                    continue  # this job has set its controls for the coming physics step
+                except StopIteration as done:
+                    job.result = done.value
+                except SkillError as e:
+                    job.error = e
+                job.done, job.end_step = True, self.step_count
+                self._jobs.remove(job)
+                finished.append(job)
+            if self._jobs:  # every job still running set its controls this tick and needs the step
+                self._physics_step()
+                stepped += 1
+        return finished
+
+    def _physics_step(self) -> None:
+        mujoco.mj_step(self.model, self.data)
+        self._on_step(self.step_count)
 
     def _descends(self, body: int, root: int) -> bool:
         while body:
@@ -326,32 +542,44 @@ class TabletopSim:
             body = int(self.model.body_parentid[body])
         return False
 
-    @staticmethod
-    def _new_events() -> dict:
-        return {"contacts": {}, "ik_residual_mm": 0.0, "tracking_error_rad": 0.0}
+    def _new_events(self) -> dict:
+        ev: dict = {"contacts": {}, "ik_residual_mm": 0.0, "tracking_error_rad": 0.0}
+        if len(self.arms) > 1:
+            ev["arm_contacts"] = {}
+        return ev
 
     def _monitor_contacts(self) -> None:
         force = np.zeros(6)
         for k, c in enumerate(self.data.contact[: self.data.ncon]):
             b1, b2 = int(self.model.geom_bodyid[c.geom1]), int(self.model.geom_bodyid[c.geom2])
-            if (b1 in self.arm_bodies) == (b2 in self.arm_bodies):
+            a1, a2 = self._arm_of_body.get(b1), self._arm_of_body.get(b2)
+            if a1 is a2:  # no arm involved, or an arm touching itself
                 continue
-            arm, other = (b1, b2) if b1 in self.arm_bodies else (b2, b1)
-            other_name = self.model.body(other).name or "table"
-            if other_name == self._touch_ok:
-                continue
-            mujoco.mj_contactForce(self.model, self.data, k, force)
-            key = f"{self.model.body(arm).name}|{other_name}"
-            seen = self._events["contacts"].setdefault(key, [0, 0.0])
+            if a1 is not None and a2 is not None:  # two arms collide: always worth recording
+                mujoco.mj_contactForce(self.model, self.data, k, force)
+                key = "|".join(sorted((self.model.body(b1).name, self.model.body(b2).name)))
+                seen = self._events["arm_contacts"].setdefault(key, [0, 0.0])
+            else:
+                (body, arm), other = ((b1, a1), b2) if a1 is not None else ((b2, a2), b1)
+                other_name = self.model.body(other).name or "table"
+                if other_name == arm.touch_ok:
+                    continue
+                mujoco.mj_contactForce(self.model, self.data, k, force)
+                seen = self._events["contacts"].setdefault(f"{self.model.body(body).name}|{other_name}", [0, 0.0])
             seen[0] += 1
             seen[1] = max(seen[1], round(float(force[0]), 2))
 
     def take_events(self) -> dict:
         """What happened during the last call, for the episode log: arm contacts (steps, peak normal force in N),
-        the largest IK residual and joint tracking error. Resets the record."""
+        the largest IK residual and joint tracking error. Resets the record. Multi-arm scenes add `arm_contacts`:
+        one arm's body touching another arm's ({bodies, arms, steps, peak_n})."""
         ev, self._events = self._events, self._new_events()
         ev["contacts"] = [{"arm": k.split("|")[0], "other": k.split("|")[1], "steps": n, "peak_n": f}
                           for k, (n, f) in sorted(ev["contacts"].items())]
+        if "arm_contacts" in ev:
+            ev["arm_contacts"] = [{"bodies": k.split("|"), "arms": [self._arm_of_body[self.model.body(b).id].key
+                                                                    for b in k.split("|")], "steps": n, "peak_n": f}
+                                  for k, (n, f) in sorted(ev["arm_contacts"].items())]
         return ev
 
     def _on_step(self, i: int) -> None:
@@ -385,109 +613,142 @@ class TabletopSim:
         Image.fromarray(self.render()).save(tmp, quality=80)
         tmp.replace(live / "frame.jpg")  # atomic swap so the browser never sees a half-written file
 
-    def _move_joints(self, q_target: np.ndarray, duration: float = 1.0, retract: bool = True) -> None:
-        q_start = self.data.ctrl[:5].copy()
+    # Each motion below is a step generator taking an Arm (`*_steps`), plus a synchronous method with the old
+    # signature and an optional `arm=` (default: the first arm) that runs it via _run_skill.
+
+    def _move_joints_steps(self, arm: Arm, q_target: np.ndarray, duration: float = 1.0, retract: bool = True) -> Steps:
+        q_start = self.data.ctrl[arm.ctrl].copy()
         n = max(int(duration / self.model.opt.timestep), 1)
         for i in range(1, n + 1):
             s = i / n
             s = s * s * (3 - 2 * s)  # smoothstep
-            self.data.ctrl[:5] = q_start + s * (q_target - q_start)
-            mujoco.mj_step(self.model, self.data)
-            self._on_step(i)
-        self._settle(60)
+            self.data.ctrl[arm.ctrl] = q_start + s * (q_target - q_start)
+            yield i
+        yield from self._settle_steps(60)
         # Proprioception, as on a real arm: a joint left far behind its target was stopped by something.
-        lag = np.abs(self.data.qpos[self._arm_qadr] - q_target)
+        lag = np.abs(self.data.qpos[arm.qadr] - q_target)
         self._events["tracking_error_rad"] = max(self._events["tracking_error_rad"], round(float(lag.max()), 4))
         if lag.max() > TRACKING_LIMIT_RAD:
             joint = ARM_JOINTS[int(lag.argmax())]
-            self.data.ctrl[:5] = self.data.qpos[self._arm_qadr]  # hold where it stopped instead of pushing on
-            self._settle(20)
+            self.data.ctrl[arm.ctrl] = self.data.qpos[arm.qadr]  # hold where it stopped instead of pushing on
+            yield from self._settle_steps(20)
             if retract:
-                self._back_off(q_start)
+                yield from self._back_off_steps(arm, q_start)
             raise SkillError(f"blocked: {joint} stopped {lag.max():.2f} rad short of its target; "
                              "something is in the way", "blocked")
 
-    def _back_off(self, q_start: np.ndarray, duration: float = 0.6) -> None:
+    def _move_joints(self, q_target: np.ndarray, duration: float = 1.0, retract: bool = True,
+                     arm: str | None = None) -> None:
+        a = self._arm(arm)
+        self._run_skill(a, "move_joints", self._move_joints_steps(a, q_target, duration, retract))
+
+    def _back_off_steps(self, arm: Arm, q_start: np.ndarray, duration: float = 0.6) -> Steps:
         """After a stall, go back the way the arm came, as a real arm retracts along its approach after contact.
         Moving on from where it stopped (to the look pose, say) swept the jaw sideways through the obstacle: a box
         behind the cube survived the stalled pick in 10 / 10 seeds and fell on the next move in 7 / 10."""
-        q_from = self.data.qpos[self._arm_qadr].copy()
+        q_from = self.data.qpos[arm.qadr].copy()
         n = max(int(duration / self.model.opt.timestep), 1)
         for i in range(1, n + 1):
             s = i / n
-            self.data.ctrl[:5] = q_from + s * s * (3 - 2 * s) * (q_start - q_from)
-            mujoco.mj_step(self.model, self.data)
-            self._on_step(i)
-        self._settle(40)
+            self.data.ctrl[arm.ctrl] = q_from + s * s * (3 - 2 * s) * (q_start - q_from)
+            yield i
+        yield from self._settle_steps(40)
 
-    def move_to(self, x: float, y: float, z: float, duration: float = 1.0, retract: bool = True) -> None:
-        self._move_joints(self.solve_ik([x, y, z]), duration, retract)
+    def move_to_steps(self, arm: Arm, x: float, y: float, z: float, duration: float = 1.0,
+                      retract: bool = True) -> Steps:
+        yield from self._move_joints_steps(arm, self.solve_ik([x, y, z], arm=arm), duration, retract)
 
-    def set_gripper(self, open_: bool, opening: float = GRIPPER_OPEN) -> None:
-        self.data.ctrl[5] = opening if open_ else GRIPPER_CLOSED
-        self._settle(120)
+    def move_to(self, x: float, y: float, z: float, duration: float = 1.0, retract: bool = True,
+                arm: str | None = None) -> None:
+        a = self._arm(arm)
+        self._run_skill(a, "move_to", self.move_to_steps(a, x, y, z, duration, retract))
 
-    def go_home(self) -> None:
-        self._move_joints(HOME_Q, 1.2)
+    def set_gripper_steps(self, arm: Arm, open_: bool, opening: float = GRIPPER_OPEN) -> Steps:
+        self.data.ctrl[arm.grip_ctrl] = opening if open_ else GRIPPER_CLOSED
+        yield from self._settle_steps(120)
 
-    def look_pose(self) -> None:
+    def set_gripper(self, open_: bool, opening: float = GRIPPER_OPEN, arm: str | None = None) -> None:
+        a = self._arm(arm)
+        self._run_skill(a, "set_gripper", self.set_gripper_steps(a, open_, opening))
+
+    def go_home_steps(self, arm: Arm) -> Steps:
+        yield from self._move_joints_steps(arm, HOME_Q, 1.2)
+
+    def go_home(self, arm: str | None = None) -> None:
+        a = self._arm(arm)
+        self._run_skill(a, "go_home", self.go_home_steps(a))
+
+    def look_pose_steps(self, arm: Arm) -> Steps:
+        yield from self._move_joints_steps(arm, LOOK_Q, 1.2)
+
+    def look_pose(self, arm: str | None = None) -> None:
         """Raise the arm out of the top camera's view (keeps holding whatever it holds)."""
-        self._move_joints(LOOK_Q, 1.2)
+        a = self._arm(arm)
+        self._run_skill(a, "look_pose", self.look_pose_steps(a))
 
     # ----------------------------------------------------------------- skills
 
-    def pick(self, name: str) -> bool:
+    def pick_steps(self, arm: Arm, name: str) -> Steps:
         state = self.perceived_state(name)
-        if self.gripper_holding():
+        if self.gripper_holding(arm):
             raise SkillError("gripper is already holding an object; place it first", "already_holding")
         x, y, z = state.position
-        self._touch_ok = name
-        self.set_gripper(True, opening=self.pre_grasp_opening(name))
-        self.move_to(x, y, z + APPROACH_HEIGHT)
-        self.move_to(x, y, z + 0.002, duration=0.8)
-        self.set_gripper(False)
-        self.move_to(x, y, z + APPROACH_HEIGHT, duration=0.8)
-        if not self.gripper_holding():
+        arm.touch_ok = name
+        yield from self.set_gripper_steps(arm, True, opening=self.pre_grasp_opening(name))
+        yield from self.move_to_steps(arm, x, y, z + APPROACH_HEIGHT)
+        yield from self.move_to_steps(arm, x, y, z + 0.002, duration=0.8)
+        yield from self.set_gripper_steps(arm, False)
+        yield from self.move_to_steps(arm, x, y, z + APPROACH_HEIGHT, duration=0.8)
+        if not self.gripper_holding(arm):
             raise SkillError(f"grasp missed: the gripper closed fully at {name}'s position, nothing is held",
                              "grasp_missed")
         return True
 
-    def place(self, x: float, y: float, support_z: float = 0.0) -> None:
-        if not self.gripper_holding():
+    def pick(self, name: str, arm: str | None = None) -> bool:
+        a = self._arm(arm)
+        return self._run_skill(a, "pick", self.pick_steps(a, name))
+
+    def place_steps(self, arm: Arm, x: float, y: float, support_z: float = 0.0) -> Steps:
+        if not self.gripper_holding(arm):
             raise SkillError("place needs an object in the gripper; pick one first", "not_holding")
-        held = self.held_object()
-        self._touch_ok = held
-        self.move_to(x, y, 0.012 + APPROACH_HEIGHT)
-        if not self.gripper_holding():
+        held = self.held_object(arm)
+        arm.touch_ok = held
+        yield from self.move_to_steps(arm, x, y, 0.012 + APPROACH_HEIGHT)
+        if not self.gripper_holding(arm):
             # Proprioception again: the jaw closed past the holding angle on the way, so the object slipped out.
             # Measuring the offset on it anyway aimed a placement 578 mm away (a soap flung across the table).
             raise SkillError("dropped: the object slipped out of the gripper on the way to the target", "dropped")
         if held:
             # Aim the object, not the tip: the cube sits off-centre in the grip, and the offset turns
             # with the wrist (5-DOF: yaw follows the base pan), so measure it here above the target.
-            off = self.data.xpos[self.model.body(held).id][:2] - self.tip_position()[:2]
+            off = self.data.xpos[self.model.body(held).id][:2] - self.tip_position(arm)[:2]
             if np.hypot(*off) > 0.03:  # a held item is within ~3 cm of the tip; anything else is not in the grip
                 off = np.zeros(2)
             x, y = x - float(off[0]), y - float(off[1])
-            self.move_to(x, y, 0.012 + APPROACH_HEIGHT, duration=0.4)
+            yield from self.move_to_steps(arm, x, y, 0.012 + APPROACH_HEIGHT, duration=0.4)
         release_z = support_z + (self.half_height(held) if held else 0.012) + RELEASE_GAP
         try:
-            self.move_to(x, y, release_z, duration=0.8, retract=False)  # touching down is the point: stay there
+            # touching down is the point: stay there
+            yield from self.move_to_steps(arm, x, y, release_z, duration=0.8, retract=False)
         except SkillError as e:
             # Guarded descent: the object can sit lower in the grip than planned (a 40 g can slides 11 mm
             # while lifted), so stalling on the way down means it touched down. Release there.
             if e.code != "blocked":
                 raise
         # Open just enough to let go: a full swing of the moving jaw knocks over neighbouring cubes.
-        self.set_gripper(True, opening=GRIPPER_RELEASE)
-        self.move_to(x, y, 0.012 + APPROACH_HEIGHT, duration=0.6)
+        yield from self.set_gripper_steps(arm, True, opening=GRIPPER_RELEASE)
+        yield from self.move_to_steps(arm, x, y, 0.012 + APPROACH_HEIGHT, duration=0.6)
         if held is None:
             return
         if self.slip and self._rng.random() < self.slip:
             if self.slip_mode == "delayed":
                 self._pending_bounce = held
             else:
-                self._bounce_out(held)
+                yield from self._bounce_out_steps(held)
+
+    def place(self, x: float, y: float, support_z: float = 0.0, arm: str | None = None) -> None:
+        a = self._arm(arm)
+        self._run_skill(a, "place", self.place_steps(a, x, y, support_z))
 
     def settle_pending(self) -> None:
         """Apply a delayed silent failure or the co-worker's move before the next observation or action."""
@@ -500,7 +761,7 @@ class TabletopSim:
                 self._bounce_out(name)
                 self._events["coworker_moved"] = name
 
-    def _bounce_out(self, name: str) -> None:
+    def _bounce_out_steps(self, name: str) -> Steps:
         """Silent failure: move the just-placed object off the tray; the caller is not told."""
         tray = self.data.xpos[self.model.body(TRAY_NAME).id]
         adr = self.model.joint(self.model.body(name).jntadr[0]).qposadr[0]
@@ -514,9 +775,12 @@ class TabletopSim:
         self.data.qpos[adr : adr + 7] = [x, y, self.half_height(name), 1, 0, 0, 0]
         self.data.qvel[self.model.joint(self.model.body(name).jntadr[0]).dofadr[0] : ][:6] = 0
         mujoco.mj_forward(self.model, self.data)
-        self._settle(60)
+        yield from self._settle_steps(60)
 
-    def place_in_tray(self) -> None:
+    def _bounce_out(self, name: str) -> None:
+        self._drive(self._bounce_out_steps(name))
+
+    def place_in_tray_steps(self, arm: Arm) -> Steps:
         """Place the held object in the free tray slot farthest from the cubes already there.
 
         Cubes collide, so each needs its own spot; earlier cubes drift a few mm, hence "farthest".
@@ -529,12 +793,16 @@ class TabletopSim:
         best = int(np.argmax(clearance))
         if clearance[best] < 0.03:
             raise SkillError("tray is full", "tray_full")
-        held = self.held_object()
-        self.place(*slots[best], support_z=self.tray_floor_z)
+        held = self.held_object(arm)
+        yield from self.place_steps(arm, *slots[best], support_z=self.tray_floor_z)
         if held and self.object_state(held).in_tray:
             self._packed.append(held)
             if self.coworker_after and len(self._packed) == self.coworker_after:
                 self._pending_coworker = self._packed[0]
+
+    def place_in_tray(self, arm: str | None = None) -> None:
+        a = self._arm(arm)
+        self._run_skill(a, "place_in_tray", self.place_in_tray_steps(a))
 
     # ------------------------------------------------------------ pose track
 

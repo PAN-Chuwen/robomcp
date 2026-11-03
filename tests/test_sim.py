@@ -104,19 +104,19 @@ def test_arm_contacts_are_recorded_but_not_the_grasped_object():
 def test_place_reports_dropped_when_the_object_slips_out_on_the_way(sim):
     sim.reset(LAYOUT)
     sim.pick("red_cube")
-    move = sim.move_to
+    move = sim.move_to_steps  # skills move through step generators
 
     def slip_then_move(*a, **k):  # the cube falls out during the transfer to the target
         sim.data.ctrl[5] = 1.2
         sim._settle(80)
         sim.data.ctrl[5] = -0.17
         sim._settle(80)
-        return move(*a, **k)
+        return (yield from move(*a, **k))
 
-    sim.move_to = slip_then_move
+    sim.move_to_steps = slip_then_move
     try:
         with pytest.raises(SkillError) as e:
             sim.place_in_tray()
     finally:
-        sim.move_to = move
+        sim.move_to_steps = move
     assert e.value.code == "dropped"

@@ -34,7 +34,7 @@ def close_at(dx: float) -> tuple[float, bool]:
     sim.move_to(x + dx, y, z + 0.002, 0.8)
     sim.set_gripper(False)
     sim.move_to(x + dx, y, z + APPROACH_HEIGHT, 0.8)
-    return float(d.qpos[sim._grip_qadr]), sim.held_object() == "red_cube"
+    return float(d.qpos[sim.arms["a"].grip_qadr]), sim.held_object() == "red_cube"
 
 
 print("\ngripper joint after close + lift (truth: held?)")
