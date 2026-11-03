@@ -105,7 +105,7 @@ class AgentVersionCreate(BaseModel):
     def _harness_config(cls, config: dict[str, Any]) -> dict[str, Any]:
         from robomcp.agent.harness import harness_config
 
-        harness_config(config)  # mode preset and per-axis options (planning, verification, reobserve, recovery)
+        harness_config(config)  # mode preset, per-axis options, executor_model, memory (lessons)
         for key in ("max_turns", "max_verify"):
             if key in config and not (isinstance(config[key], int) and config[key] >= 1):
                 raise ValueError(f"{key} must be a positive integer")

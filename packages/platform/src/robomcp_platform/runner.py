@@ -106,7 +106,8 @@ class HarnessRunner:
 
     - `spec.task`: `key`, optional `goal`, `check` (a built-in task key, default `key`) and `perturbations`
       (`slip`, `slip_mode`: environment failure injection belongs to the scenario, not the agent).
-    - `spec.agent_config`: `mode` (bare / verify / plan), optional `model`, `max_turns`, `max_verify`.
+    - `spec.agent_config`: `mode` (a harness preset), axis overrides, optional `model`, `max_turns`, `max_verify`,
+      `memory` (frozen lessons, robomcp.agent.memory).
     - The scene seed is `spec.seed`; repeats share it, so they measure the agent's variance on one scene.
     - Success comes from the environment's episode log (ground truth), never from the agent's claim.
     - The trace and the episode log are uploaded under the episode's tenant-prefixed key, with their original
