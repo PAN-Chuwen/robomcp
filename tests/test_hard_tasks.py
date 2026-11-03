@@ -10,7 +10,8 @@ import numpy as np
 import pytest
 
 from robomcp.agent.tasks import HEAVY, LIGHT, TASKS
-from robomcp.layouts import HANOI_BLOCKS, PEG_A, PEG_B, PEG_LENS, RELAY_SPOT, WEIGHT_CUBES, scene_layout
+from robomcp.layouts import (BIN_XY, HANOI_BLOCKS, PEG_A, PEG_B, PEG_LENS, RELAY_SPOT, WEIGHT_CUBES,
+                              scene_layout)
 from robomcp.perception import make_perception
 from robomcp.sim import LOOK_Q, RAKE_TARGET_R, WEIGH_MIN_R, SkillError, TabletopSim
 
@@ -372,3 +373,67 @@ def test_the_grasp_point_shifts_so_the_fixed_jaw_clears_a_wide_block(hanoi):
     for name, shift in (("blue_block", -0.005), ("orange_block", 0.001)):
         x, y = hanoi._grasp_point(a, name, 0.20, 0.0)
         assert (x - 0.20, y) == pytest.approx((shift, 0.0), abs=1e-6)
+
+
+# ---------------------------------------------------------------- deep bin
+
+SET_ASIDE = {"red_cube": (0.20, 0.06), "green_cube": (0.235, 0.005)}  # free spots in A's region (probe hard1/bin.py)
+
+
+@pytest.fixture(scope="module")
+def deep_bin():
+    return _sim("cell_bin", "seg-depth")  # a camera: only the top of the stack is in sight
+
+
+def _dig(sim: TabletopSim) -> list[set[str]]:
+    """Take the top two out, pass the blue one to B for the tote. What the camera sees after each set-aside."""
+    seen = [_visible(sim)]
+    for name in ("red_cube", "green_cube"):
+        sim.pick(name, arm="a")
+        sim.place(*SET_ASIDE[name], arm="a")
+        sim.look_pose(arm="a")
+        seen.append(_visible(sim))
+    _relay(sim, "blue_cube")
+    return seen
+
+
+def _relay(sim: TabletopSim, name: str) -> None:
+    sim.pick(name, arm="a")
+    sim.place(*SPOT["a"], arm="a")
+    sim.look_pose(arm="a")
+    sim.pick(name, arm="b")
+    sim.place_in_tray(arm="b")
+    sim.look_pose(arm="b")
+
+
+def _restore(sim: TabletopSim, order: tuple[str, str]) -> None:
+    sim.pick(order[0], arm="a")
+    sim.place(*BIN_XY, arm="a")
+    sim.look_pose(arm="a")
+    sim.pick(order[1], arm="a")
+    sim.place_on(order[0], arm="a")
+    sim.look_pose(arm="a")
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+def test_digging_out_the_bottom_cube_and_restoring_the_rest(deep_bin, seed):
+    before = _reset(deep_bin, seed)
+    seen = _dig(deep_bin)
+    assert seen == [{"red_cube"}, {"red_cube", "green_cube"}, {"red_cube", "green_cube", "blue_cube"}]
+    assert TASK["deep_bin"].check(before, deep_bin.truth())
+    _restore(deep_bin, ("green_cube", "red_cube"))
+    after = deep_bin.truth()
+    assert TASK["deep_bin_restore"].check(before, after)
+    events = deep_bin.take_events()
+    assert events["arm_contacts"] == [] and not [c for c in events["contacts"] if c["other"] == "bin"]
+
+
+def test_the_bottom_cube_is_out_of_sight_and_restoring_upside_down_fails(deep_bin):
+    before = _reset(deep_bin, 2)
+    with pytest.raises(SkillError) as e:
+        deep_bin.pick("blue_cube", arm="a")
+    assert e.value.code == "not_detected"
+    _dig(deep_bin)
+    _restore(deep_bin, ("red_cube", "green_cube"))
+    after = deep_bin.truth()
+    assert TASK["deep_bin"].check(before, after) and not TASK["deep_bin_restore"].check(before, after)

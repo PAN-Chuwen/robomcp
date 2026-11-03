@@ -6,7 +6,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Callable
 
-from robomcp.layouts import HANOI_BLOCKS, PEG_B
+from robomcp.layouts import BIN_XY, HANOI_BLOCKS, PEG_B
 
 
 def _objs(scene: dict) -> dict:
@@ -72,6 +72,13 @@ def _hanoi_done(scene: dict) -> bool:
             return False
         base += size
     return not scene.get("rule_violations")
+
+
+def _in_bin(scene: dict, order: list[str]) -> bool:
+    """`order` stacked in the deep bin, bottom first (24 mm cubes, within 2 cm of its centre)."""
+    objs = _objs(scene)
+    return all(math.dist(objs[n]["position"][:2], BIN_XY) < 0.02 and abs(objs[n]["position"][2] - (0.012 + 0.024 * k))
+               < 0.004 for k, n in enumerate(order))
 
 
 TASKS = [
@@ -150,4 +157,12 @@ TASKS = [
          "可以放方块的位置只有三个桩和交接点 (0.305, 0)；共享区的桩在 (0.245, 0)",
          lambda b, a: _hanoi_done(a), scene="cell_hanoi",
          scenario={"setup": {"rules": ["no_larger_on_smaller"]}}),
+    # deep_bin: last in, first out; with a camera only the top cube is visible, the blue one is at the bottom, and the
+    # tote is B's. deep_bin_restore: the two dug out go back in their original order.
+    Task("deep_bin", "reasoning", "订单：把蓝色方块装进箱子，别的东西不要装。蓝色方块在 A 臂旁边那个深槽 (0.12, 0.17) 的最底下",
+         lambda b, a: _in_tray(a) == {"blue_cube"}, scene="cell_bin"),
+    Task("deep_bin_restore", "reasoning",
+         "订单：把蓝色方块装进箱子，别的东西不要装。蓝色方块在 A 臂旁边那个深槽 (0.12, 0.17) 的最底下；"
+         "为了拿它挪开的方块，最后要按原来的上下顺序放回槽里",
+         lambda b, a: _in_tray(a) == {"blue_cube"} and _in_bin(a, ["green_cube", "red_cube"]), scene="cell_bin"),
 ]
