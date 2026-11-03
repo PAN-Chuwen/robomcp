@@ -485,6 +485,13 @@ class TabletopSim:
             raise ValueError(f"unknown skill {skill!r}: {sorted(SKILLS)}")
         return self._add_job(a, skill, args, make(a, *args, **kwargs))
 
+    def start_world(self, name: str, steps: Steps) -> Job:
+        """Start motion that belongs to no arm (a timer, an object settling after an injected failure) on the shared
+        clock: it ticks with the arms' jobs and never makes an arm busy. Its `arm` is ""."""
+        job = Job("", name, (), self.step_count, steps)
+        self._jobs.append(job)
+        return job
+
     def _add_job(self, arm: Arm, skill: str, args: tuple, steps: Steps) -> Job:
         busy = next((j for j in self._jobs if j.arm == arm.key), None)
         if busy is not None:
@@ -762,6 +769,10 @@ class TabletopSim:
 
     def _bounce_out_steps(self, name: str) -> Steps:
         """Silent failure: move the just-placed object off the tray; the caller is not told."""
+        self._teleport_out(name)
+        yield from self._settle_steps(60)
+
+    def _teleport_out(self, name: str) -> None:
         tray = self.data.xpos[self.model.body(TRAY_NAME).id]
         adr = self.model.joint(self.model.body(name).jntadr[0]).qposadr[0]
         others = [self.object_state(n).position for n in self.objects if n != name]
@@ -774,10 +785,15 @@ class TabletopSim:
         self.data.qpos[adr : adr + 7] = [x, y, self.half_height(name), 1, 0, 0, 0]
         self.data.qvel[self.model.joint(self.model.body(name).jntadr[0]).dofadr[0] : ][:6] = 0
         mujoco.mj_forward(self.model, self.data)
-        yield from self._settle_steps(60)
 
     def _bounce_out(self, name: str) -> None:
-        self._drive(self._bounce_out_steps(name))
+        if len(self.arms) == 1:
+            self._drive(self._bounce_out_steps(name))
+            return
+        # Several arms: others may be frozen mid-skill on the shared clock, and the caller may be an instant call
+        # (get_scene) that must not advance time. Move the object now; it settles on the clock with everything else.
+        self._teleport_out(name)
+        self.start_world("settle", self._settle_steps(60))
 
     def place_in_tray_steps(self, arm: Arm) -> Steps:
         """Place the held object in the free tray slot farthest from the cubes already there.
