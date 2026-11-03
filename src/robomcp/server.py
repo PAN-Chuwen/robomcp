@@ -62,6 +62,7 @@ from PIL import Image as PILImage
 from pydantic import Field
 
 from robomcp import safety
+from robomcp.layouts import scene_layout
 from robomcp.sim import MODEL_DIR, POSE_EVERY, Job, SkillError, TabletopSim
 
 OUT_DIR = Path(__file__).resolve().parents[2] / "out"
@@ -507,7 +508,7 @@ async def run_parallel(calls: list[dict[str, Any]]) -> dict:
 
 @server.tool()
 async def reset_scene(seed: int | None = None, groups: list[list[str]] | None = None) -> dict:
-    """Reset the arm and scatter the cubes. With a seed, cube positions are randomized reproducibly. groups: the arms each agent controls (default: one agent, every arm)."""
+    """Reset the arm and scatter the cubes. With a seed, cube positions are randomized reproducibly (the two-arm task scenes use their own seeded layouts). groups: the arms each agent controls (default: one agent, every arm)."""
     args = {"seed": seed, "groups": groups}
     try:
         clock.configure(groups)
@@ -520,6 +521,8 @@ async def reset_scene(seed: int | None = None, groups: list[list[str]] | None = 
         layout = _cluttered_layout(random.Random(seed))
     elif seed is not None and sim.scene == "clutter":
         layout = _obstructed_layout(random.Random(seed), sim.setup)
+    elif seed is not None and (cell := scene_layout(sim.scene, seed)) is not None:
+        layout = cell  # the two-arm task scenes (robomcp.layouts): ranges the scripted policies were probed over
     elif seed is not None:
         rng = random.Random(seed)
         layout, taken = {}, []
