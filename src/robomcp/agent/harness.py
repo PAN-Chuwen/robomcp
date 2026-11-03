@@ -22,6 +22,7 @@ from mcp.client.stdio import StdioServerParameters
 
 from robomcp.agent.llm import LLM, PROJECT_ROOT, Usage, mcp_to_openai_tools
 from robomcp.server.tools import ARM_TOOLS, MOTION_TOOLS, MULTI_ARM_TOOLS
+from robomcp.agent.observation import parse_json_strict
 from robomcp.agent.prompts import EXECUTOR_PROMPT, MEMORY_HEADER, PLANNER_PROMPT, VERIFIER_PROMPT
 
 TRACE_DIR = PROJECT_ROOT / "out" / "traces"
@@ -174,11 +175,6 @@ def _text(result) -> str:
     return "\n".join(parts) if parts else str(result)
 
 
-def _json(text: str) -> dict:
-    """Parse the first JSON object in a model reply (models sometimes wrap it in ``` fences)."""
-    start, end = text.find("{"), text.rfind("}")
-    return json.loads(text[start : end + 1]) if start >= 0 < end else {}
-
 
 @dataclass
 class RunResult:
@@ -266,7 +262,7 @@ class Harness:
             {"role": "system", "content": self._with_memory(PLANNER_PROMPT)},
             {"role": "user", "content": f"任务：{goal}\n当前场景：{scene}"},
         ])
-        return _json(msg.content or "") or {"feasible": True, "reason": "planner output unparsable", "steps": []}
+        return parse_json_strict(msg.content or "") or {"feasible": True, "reason": "planner output unparsable", "steps": []}
 
     def _verify(self, goal: str, before: str, after: str, claim: str, res: RunResult | None = None) -> dict:
         # Facts beside the scenes: a part of an order explained in prose but never reported is not done.
@@ -278,7 +274,7 @@ class Harness:
             {"role": "system", "content": VERIFIER_PROMPT},
             {"role": "user", "content": f"任务：{goal}\n执行者的说法：{claim}\n执行前的场景：{before}\n执行后的场景：{after}{facts}"},
         ])
-        return _json(msg.content or "") or {"passed": False, "reason": "verifier output unparsable"}
+        return parse_json_strict(msg.content or "") or {"passed": False, "reason": "verifier output unparsable"}
 
     # ----------------------------------------------------------------- the loop
 
@@ -296,7 +292,7 @@ class Harness:
         out = _text(result)
         step, res.robot_steps = res.robot_steps, res.robot_steps + 1
         try:
-            parsed = _json(out)
+            parsed = parse_json_strict(out)
         except json.JSONDecodeError:
             parsed = {}
         if name == "run_parallel" and "results" in parsed:
@@ -375,7 +371,7 @@ class Harness:
         assert self.arms
         subs = [{"tool": name, "args": {**args, "arm": args.get("arm", self.arms[0])}} for name, args in calls]
         out = await self._call(robot, res, "run_parallel", {"calls": subs}, by="executor")
-        parsed = _json(out)
+        parsed = parse_json_strict(out)
         if "results" not in parsed:  # refused as a whole (unknown arm, arms of another agent)
             return [out] * len(calls)
         return [json.dumps({"ok": r["ok"], "message": r["message"], "error": r["error"], "scene": parsed["scene"]},
@@ -407,7 +403,7 @@ class Harness:
             self._log(res, "memory", lessons=len(self.config["memory"]["lessons"]))
         async with Client(_server_params(Path(res.episode_log), self.live, self.slip, self.slip_mode,
                                          self.perception, self.scene, self.scenario)) as robot:
-            reset = _json(await self._call(robot, res, "reset_scene", {"seed": seed} if seed is not None else {}))
+            reset = parse_json_strict(await self._call(robot, res, "reset_scene", {"seed": seed} if seed is not None else {}))
             grippers = reset.get("scene", {}).get("grippers")
             self.arms = list(grippers) if grippers else None  # one central agent: every arm, one group
             tools = model_tools((await robot.list_tools()).tools, multi_arm=self.arms is not None)

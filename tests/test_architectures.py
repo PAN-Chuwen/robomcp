@@ -129,7 +129,7 @@ def test_executor_model_is_carried_and_checked():
 
 
 def test_upright_postcondition_catches_a_box_knocked_over():
-    from robomcp.agent.architectures import _missing
+    from robomcp.agent.observation import unmet as _missing
 
     def scene(z):
         return {"objects": [{"name": "purple_box", "position": [0.25, 0.0, z], "in_tray": False},
@@ -197,7 +197,7 @@ def test_world_model_llm_policy_picks_each_macro():
 
 
 def test_upright_ignores_packed_items_whose_height_reads_low_in_the_tote():
-    from robomcp.agent.architectures import _missing
+    from robomcp.agent.observation import unmet as _missing
 
     first = {"objects": [{"name": "orange_can", "position": [0.25, 0.0, 0.025], "in_tray": False}]}
     packed = {"objects": [{"name": "orange_can", "position": [0.12, 0.2, 0.006], "in_tray": True}]}

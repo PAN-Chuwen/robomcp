@@ -19,8 +19,9 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from robomcp.agent.observation import UPRIGHT_DROP_M, parse_json_strict
 from robomcp.agent.prompts import CONSOLIDATE_PROMPT, DISTILL_PROMPT
-from robomcp.agent.harness import MAX_LESSON_CHARS, MAX_LESSONS, TRACE_DIR, Harness, _json, harness_config
+from robomcp.agent.harness import MAX_LESSON_CHARS, MAX_LESSONS, TRACE_DIR, Harness, harness_config
 
 if TYPE_CHECKING:
     from robomcp.agent.harness import RunResult
@@ -116,7 +117,6 @@ def _dist(a: dict, b: dict) -> float:
 def truth_diff(res: RunResult) -> str:
     """Hindsight from ground truth, without positions: what was on the table, what was in the tote before and after,
     what moved or fell, what the agent never saw and what stood on top of it, what was reported."""
-    from robomcp.agent.architectures import UPRIGHT_DROP_M
 
     before = {o["name"]: o for o in res.truth_before.get("objects", [])}
     after = {o["name"]: o for o in res.truth_after.get("objects", [])}
@@ -167,7 +167,7 @@ def distill(llm, task_goal: str, outcome: str, trace_summary: str, truth_diff: s
                     {"role": "user", "content": f"任务：{task_goal}\n结果：{result}\n动作记录：\n{trace_summary}\n"
                                                 f"事后真值：\n{truth_diff}"}])
     try:
-        raw = _json(msg.content or "").get("lessons") or []
+        raw = parse_json_strict(msg.content or "").get("lessons") or []
     except (json.JSONDecodeError, AttributeError):
         raw = []
     names = list(object_names)
@@ -217,7 +217,7 @@ def merge(llm, lessons: list[str], new: list[str], *,
     msg = llm.chat([{"role": "system", "content": CONSOLIDATE_PROMPT.format(n=MAX_LESSONS)},
                     {"role": "user", "content": listing}])
     try:
-        raw = _json(msg.content or "").get("lessons")
+        raw = parse_json_strict(msg.content or "").get("lessons")
     except (json.JSONDecodeError, AttributeError):
         raw = None
     names = list(object_names)

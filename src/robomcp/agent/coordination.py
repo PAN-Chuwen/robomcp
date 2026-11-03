@@ -26,6 +26,7 @@ import math
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from robomcp.agent.observation import parse_json, trays_in
 from robomcp.agent.prompts import CC_CRITIC, CC_PLANNER, CELL_NOTE, DAG_PLANNER, DIALOG_AGENT, EXECUTOR_PROMPT
 from robomcp.robot.layouts import ARM_BASES, ARM_FACING
 from robomcp.server.tools import MOTION_TOOLS
@@ -62,9 +63,6 @@ def zone(p) -> str:
     return "lens" if len(who) > 1 else who[0] if who else "none"
 
 
-def _trays(scene: dict) -> dict[str, dict]:
-    return scene.get("trays") or ({"tray": scene["tray"]} if scene.get("tray") else {})
-
 
 def target(tool: str, args: dict, scene: dict) -> tuple[float, float] | None:
     """Where on the table a skill sends the arm, from the observation; None if it does not go anywhere new."""
@@ -75,7 +73,7 @@ def target(tool: str, args: dict, scene: dict) -> tuple[float, float] | None:
     if tool in ("place_at", "move_to") and "x" in args and "y" in args:
         return float(args["x"]), float(args["y"])
     if tool == "place_in_tray":
-        trays = _trays(scene)
+        trays = trays_in(scene)
         t = trays.get(args.get("tray") or "") or next(iter(trays.values()), None)
         return (t["position"][0], t["position"][1]) if t else None
     if tool == "grip_handle":
@@ -106,7 +104,7 @@ def facts(scene: dict) -> str:
     rows = [f"{o['name']} ({o['position'][0]:.3f}, {o['position'][1]:.3f}){'，在箱子里' if o.get('in_tray') else ''}："
             f"{who(o['position'])}" for o in scene.get("objects", [])]
     rows += [f"{n}（容器）({t['position'][0]:.3f}, {t['position'][1]:.3f})：{who(t['position'])}"
-             for n, t in _trays(scene).items()]
+             for n, t in trays_in(scene).items()]
     zones = {"parked": "收起", "lens": "在共享区", "a": "在 a 那边", "b": "在 b 那边"}
     rows += [f"臂 {a}：{zones[arm_zone(scene, a)]}，{'夹着东西' if holding(scene, a) else '空手'}"
              for a in scene.get("grippers", {})]
@@ -154,18 +152,6 @@ def lens_conflict(actions: list[tuple[str, str, dict]], scene: dict) -> str | No
 # ------------------------------------------------------------------------------------------------ execution
 
 
-def _parse(text: object) -> dict:
-    """The first JSON object in a model reply or a tool result (Harness._call returns text unless raw=True)."""
-    from robomcp.agent.harness import _json
-
-    if not isinstance(text, str):
-        return {}
-    try:
-        out = _json(text)
-    except json.JSONDecodeError:
-        return {}
-    return out if isinstance(out, dict) else {}
-
 
 def _actions(raw) -> list[tuple[str, str, dict]]:
     """[{arm, tool, args}] from a model → (arm, tool, args), dropping malformed entries."""
@@ -188,27 +174,27 @@ async def execute(h: Harness, robot, res: RunResult, actions: list[tuple[str, st
     skills = []
     for i, (arm, tool, args) in enumerate(actions):
         if tool in INSTANT_TOOLS:
-            d = _parse(await h._call(robot, res, tool, {**args, "arm": arm}, by="executor"))
+            d = parse_json(await h._call(robot, res, tool, {**args, "arm": arm}, by="executor"))
             out[i] = {"ok": d.get("ok", True), "error": d.get("error"), "message": d.get("message", "")}
             res.tool_calls += 1
         else:
             skills.append(i)
     if len(skills) == 1:
         arm, tool, args = actions[skills[0]]
-        d = _parse(await h._call(robot, res, tool, {**args, "arm": arm}, by="executor"))
+        d = parse_json(await h._call(robot, res, tool, {**args, "arm": arm}, by="executor"))
         out[skills[0]] = {"ok": bool(d.get("ok")), "error": d.get("error"), "message": d.get("message", "")}
         res.tool_calls += 1
     elif skills:
         texts = await h._parallel(robot, res, [(actions[i][1], {**actions[i][2], "arm": actions[i][0]}) for i in skills])
         res.tool_calls += len(skills)
         for i, text in zip(skills, texts):
-            d = _parse(text)
+            d = parse_json(text)
             out[i] = {"ok": bool(d.get("ok")), "error": d.get("error"), "message": d.get("message", "")}
     return [o or {"ok": False, "error": "not_run", "message": ""} for o in out]
 
 
 async def _scene(h: Harness, robot, res: RunResult) -> dict:
-    d = _parse(await h._call(robot, res, "get_scene", {}))
+    d = parse_json(await h._call(robot, res, "get_scene", {}))
     return d.get("scene", d) if isinstance(d, dict) else {}
 
 
@@ -234,7 +220,7 @@ class History:
 
 async def solve_central(h: Harness, robot, tools, goal: str, scene: str, res: RunResult) -> None:
     """One executor for both arms; parallel tool calls in one turn start together (run_parallel)."""
-    first = _parse(scene)
+    first = parse_json(scene)
     messages = [{"role": "system", "content": EXECUTOR_PROMPT + CELL_NOTE},
                 {"role": "user", "content": f"任务：{goal}\n谁够得到什么（代码算的）：\n{facts(first)}"}]
     res.final_text = await h._executor(robot, tools, messages, res)
@@ -244,7 +230,7 @@ async def solve_central(h: Harness, robot, tools, goal: str, scene: str, res: Ru
 
 async def solve_central_critique(h: Harness, robot, tools, goal: str, scene: str, res: RunResult) -> None:
     history = History()
-    current = _parse(scene)
+    current = parse_json(scene)
     for _ in range(h.max_turns):
         feedback = ""
         proposal: dict = {}
@@ -252,7 +238,7 @@ async def solve_central_critique(h: Harness, robot, tools, goal: str, scene: str
             msg = h.llm.chat([{"role": "system", "content": CC_PLANNER},
                               {"role": "user", "content": f"任务：{goal}\n谁够得到什么（代码算的）：\n{facts(current)}\n"
                                f"做过的动作和结果：\n{history.text()}{feedback}"}])
-            proposal = _parse(msg.content or "")
+            proposal = parse_json(msg.content or "")
             actions = _actions(proposal.get("actions"))
             h._log(res, "coord_plan", actions=[_line(*a) for a in actions], done=bool(proposal.get("done")),
                    attempt=attempt + 1)
@@ -262,7 +248,7 @@ async def solve_central_critique(h: Harness, robot, tools, goal: str, scene: str
             for arm in dict.fromkeys(a for a, _, _ in actions):
                 mine = [_line(*a) for a in actions if a[0] == arm]
                 others = [_line(*a) for a in actions if a[0] != arm]
-                c = _parse(h.llm.chat([
+                c = parse_json(h.llm.chat([
                     {"role": "system", "content": CC_CRITIC.format(arm=arm)},
                     {"role": "user", "content": f"任务：{goal}\n分给 {arm} 的动作：{mine}\n另一台臂同时的动作：{others or '无'}\n"
                      f"谁够得到什么（代码算的）：\n{facts(current)}\n做过的动作和结果：\n{history.text()}"}]).content or "")
@@ -290,7 +276,7 @@ async def solve_dialog(h: Harness, robot, tools, goal: str, scene: str, res: Run
     arms = list(h.arms or ["a", "b"])
     board: list[str] = []
     history = History()
-    current = _parse(scene)
+    current = parse_json(scene)
     for rnd in range(h.max_turns):
         proposals: dict[str, dict] = {}
         for turn in range(MAX_TALK):
@@ -300,7 +286,7 @@ async def solve_dialog(h: Harness, robot, tools, goal: str, scene: str, res: Run
                 {"role": "system", "content": DIALOG_AGENT.format(arm=arm, other=other)},
                 {"role": "user", "content": f"任务：{goal}\n谁够得到什么（代码算的）：\n{facts(current)}\n"
                  f"做过的动作和结果：\n{history.text()}\n留言板：\n" + ("\n".join(board[-12:]) or "（空）")}])
-            d = _parse(msg.content or "")
+            d = parse_json(msg.content or "")
             proposals[arm] = d
             board.append(f"[{arm}] {d.get('say', '')}")
             h._log(res, "board", arm=arm, round=rnd + 1, say=d.get("say"), action=d.get("action"),
@@ -402,12 +388,12 @@ def _wave(nodes: list[Node], arms: list[str], scene: dict) -> tuple[list[tuple[s
 
 async def solve_dag(h: Harness, robot, tools, goal: str, scene: str, res: RunResult) -> None:
     arms = list(h.arms or ["a", "b"])
-    current = _parse(scene)
+    current = parse_json(scene)
 
     def plan(note: str = "") -> dict:
         msg = h.llm.chat([{"role": "system", "content": DAG_PLANNER},
                           {"role": "user", "content": f"任务：{goal}\n谁够得到什么（代码算的）：\n{facts(current)}{note}"}])
-        return _parse(msg.content or "")
+        return parse_json(msg.content or "")
 
     p = plan()
     nodes, notes = _graph(p, "", arms)

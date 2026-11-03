@@ -35,32 +35,11 @@ import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from robomcp.agent.observation import UPRIGHT_DROP_M, brief, parse_json, scene_of, unmet
 from robomcp.agent.prompts import CLOSED_LOOP_NOTE, CODE_PROMPT, COVER_PROMPT, DSH_NOTE, EXECUTOR_PROMPT, ORCHESTRATOR_NOTE, ORDER_PROMPT, PLANNER_B, PLANNER_PROMPT, POLICY_PROMPT, REFLECTOR_PROMPT, SUB_EXECUTOR_NOTE, VERIFIER_FACTS_PROMPT
 
 if TYPE_CHECKING:
     from robomcp.agent.harness import Harness, RunResult
-
-def _parse(text: str) -> dict:
-    from robomcp.agent.harness import _json
-
-    try:
-        return _json(text)
-    except json.JSONDecodeError:
-        return {}
-
-
-def _scene_of(out: str) -> dict | None:
-    d = _parse(out)
-    scene = d.get("scene", d)
-    return scene if isinstance(scene, dict) and "objects" in scene else None
-
-
-def _brief(scene: dict) -> str:
-    """One line per object: what an executor needs, without the full JSON."""
-    rows = [f"{o['name']}: {'箱中' if o['in_tray'] else '被夹着' if o.get('lifted') else '桌上'} "
-            f"({o['position'][0]:.3f}, {o['position'][1]:.3f})" for o in scene["objects"]]
-    held = scene.get("gripper", {}).get("holding")
-    return "；".join(rows) + f"；夹爪{'夹着东西' if held else '空'}"
 
 
 # ---------------------------------------------------------------------------------------------- closed loop
@@ -92,7 +71,7 @@ class WorldState:
 
 async def solve_closed_loop(h: Harness, robot, tools, goal: str, scene: str, res: RunResult) -> None:
     world = WorldState()
-    first = _scene_of(scene)
+    first = scene_of(scene)
     if first:
         world.update(first, res.robot_steps - 1)
     last_pick: dict[str, str | None] = {"name": None}
@@ -100,7 +79,7 @@ async def solve_closed_loop(h: Harness, robot, tools, goal: str, scene: str, res
 
     def on_result(name: str, args: dict, out: str) -> str:
         notes = []
-        d, sc = _parse(out), _scene_of(out)
+        d, sc = parse_json(out), scene_of(out)
         if name == "pick":
             last_pick["name"] = args.get("object_name")
             if d.get("ok") and sc and not sc["gripper"]["holding"]:
@@ -124,12 +103,12 @@ async def solve_closed_loop(h: Harness, robot, tools, goal: str, scene: str, res
             return None
         reobserved["n"] += 1
         out = await h._call(robot, res, "get_scene", {})
-        sc = _scene_of(out)
+        sc = scene_of(out)
         changed = world.update(sc, res.robot_steps - 1) if sc else []
         h._log(res, "reobserve", round=reobserved["n"], changes=changed)
         if not changed:
             return None
-        return (f"完成前复查发现变化：{'；'.join(changed)}。最新场景：{_brief(sc) if sc else out}\n"
+        return (f"完成前复查发现变化：{'；'.join(changed)}。最新场景：{brief(sc) if sc else out}\n"
                 "如果任务确实已经完成，简短确认；否则继续操作。")
 
     messages = [{"role": "system", "content": h._with_memory(EXECUTOR_PROMPT + CLOSED_LOOP_NOTE)},
@@ -139,36 +118,16 @@ async def solve_closed_loop(h: Harness, robot, tools, goal: str, scene: str, res
 
 # --------------------------------------------------------------------------------------------- hierarchical
 
-UPRIGHT_DROP_M = 0.01  # observed centre this much below where it was first seen: knocked over (a 7 cm box: 4 cm)
-
-
-def _missing(expect: dict, scene: dict | None, first: dict | None = None) -> list[str]:
-    """Postconditions the observation does not satisfy. `upright` compares each object's observed height with the
-    first observation (`first`): perception does not report orientation, but a box on its side sits lower."""
-    if scene is None:
-        return ["scene read failed"]
-    in_tray = {o["name"] for o in scene["objects"] if o["in_tray"]}
-    visible = {o["name"] for o in scene["objects"]}
-    out = [f"{n} not in the tray" + (" (not visible to the camera)" if n not in visible else "")
-           for n in expect.get("in_tray", []) if n not in in_tray]
-    out += [f"{n} still in the tray" for n in expect.get("not_in_tray", []) if n in in_tray]
-    z0 = {o["name"]: o["position"][2] for o in (first or {}).get("objects", [])}
-    z = {o["name"]: o["position"][2] for o in scene["objects"]}
-    # Not for packed items: the tote's walls hide part of a can, and its estimated height drops 12 mm in there.
-    out += [f"{n} knocked over" for n in expect.get("upright", [])
-            if n in z and n in z0 and n not in in_tray and z[n] < z0[n] - UPRIGHT_DROP_M]
-    return out
-
 
 async def solve_hierarchical(h: Harness, robot, tools, goal: str, scene: str, res: RunResult) -> None:
     def plan(current: str, done: list[str]) -> dict:
         done_note = f"\n已经完成的子任务：{'；'.join(done)}" if done else ""
         msg = h.llm.chat([{"role": "system", "content": h._with_memory(PLANNER_B)},
                           {"role": "user", "content": f"任务：{goal}{done_note}\n当前场景：{current}"}])
-        p = _parse(msg.content or "")
+        p = parse_json(msg.content or "")
         return {"infeasible": p.get("infeasible") or [], "subtasks": p.get("subtasks") or []}
 
-    first = _scene_of(scene)
+    first = scene_of(scene)
     p = plan(scene, [])
     res.planner = p
     h._log(res, "plan", plan=p)
@@ -188,14 +147,14 @@ async def solve_hierarchical(h: Harness, robot, tools, goal: str, scene: str, re
                          f"完成后应满足：{json.dumps(expect, ensure_ascii=False)}\n{advice}\n当前场景：{current}"}]
             await h._executor(robot, tools, messages, res, max_turns=8)
             after = await h._call(robot, res, "get_scene", {})
-            missing = _missing(expect, _scene_of(after), first)
+            missing = unmet(expect, scene_of(after), first)
             h._log(res, "check", goal=sub.get("goal"), passed=not missing, missing=missing)
             if not missing:
                 done.append(str(sub.get("goal")))
                 final_expect = expect
                 # New information, new plan: a subtask that uncovered an object (a cup lifted off a cube) leaves
                 # the planner's queue blind to it, since the plan was written before anyone could see it.
-                visible = {o["name"] for o in (_scene_of(after) or {}).get("objects", [])}
+                visible = {o["name"] for o in (scene_of(after) or {}).get("objects", [])}
                 revealed = sorted(visible - seen)
                 seen |= visible
                 if revealed and replans < 2:
@@ -213,7 +172,7 @@ async def solve_hierarchical(h: Harness, robot, tools, goal: str, scene: str, re
                               {"role": "user", "content": f"子任务：{sub.get('goal')}\n预期：{json.dumps(expect, ensure_ascii=False)}\n"
                                f"没满足的条件：{'；'.join(missing)}\n最近的失败码：{'；'.join(recent) or '无'}\n"
                                f"子任务前的场景：{current}\n子任务后的场景：{after}"}])
-            verdict = _parse(msg.content or "") or {"action": "retry", "advice": "", "cause": "other"}
+            verdict = parse_json(msg.content or "") or {"action": "retry", "advice": "", "cause": "other"}
             h._log(res, "reflect", verdict=verdict, attempt=attempts)
             action = verdict.get("action")
             if action == "infeasible" or attempts >= 3:
@@ -231,7 +190,7 @@ async def solve_hierarchical(h: Harness, robot, tools, goal: str, scene: str, re
         # A subtask that passed can be undone later (a co-worker, a knock): the loop re-checks at the end.
     if final_expect:
         after = await h._call(robot, res, "get_scene", {})
-        missing = _missing(final_expect, _scene_of(after), first)
+        missing = unmet(final_expect, scene_of(after), first)
         h._log(res, "check", goal="final check", passed=not missing, missing=missing)
         if missing:
             messages = [{"role": "system", "content": h._with_memory(EXECUTOR_PROMPT + SUB_EXECUTOR_NOTE)},
@@ -272,7 +231,7 @@ async def solve_orchestrator(h: Harness, robot, tools, goal: str, scene: str, re
                  f"已上报的不可行原因：{res.reported or '无'}\n"
                  f"失败记录：{'；'.join(f'第{s}步 {t}: {c}' for s, t, c in res.failures) or '无'}")
         msg = h.llm.chat([{"role": "system", "content": VERIFIER_FACTS_PROMPT}, {"role": "user", "content": facts}])
-        verdict = _parse(msg.content or "") or {"passed": False, "reason": "verifier output unparsable"}
+        verdict = parse_json(msg.content or "") or {"passed": False, "reason": "verifier output unparsable"}
         h._log(res, "verify", verdict=verdict, condition=args.get("condition"))
         return json.dumps(verdict, ensure_ascii=False)
 
@@ -348,7 +307,7 @@ async def solve_code(h: Harness, robot, tools, goal: str, scene: str, res: RunRe
                 payload = {**dict(zip(params, args)), **kwargs}
                 out = await h._call(robot, res, name, payload, by="executor")
                 res.tool_calls += 1
-                d = _parse(out)
+                d = parse_json(out)
                 calls.append(f"{name}({', '.join(f'{v!r}' for v in payload.values())}) -> "
                              + ("scene" if name == "get_scene" else "ok" if d.get("ok") else f"error {d.get('error')}"))
                 return d
@@ -512,15 +471,15 @@ async def solve_world_model(h: Harness, robot, tools, goal: str, scene: str, res
     belief = Belief()
 
     def observe(out: str) -> dict | None:
-        sc = _scene_of(out)
+        sc = scene_of(out)
         if sc:
             belief.update(sc, res.robot_steps - 1)
         return sc
 
     observe(scene)
     msg = h.llm.chat([{"role": "system", "content": h._with_memory(ORDER_PROMPT)},
-                      {"role": "user", "content": f"订单：{goal}\n场景：{_brief(_scene_of(scene) or {'objects': []})}"}])
-    parsed = _parse(msg.content or "")
+                      {"role": "user", "content": f"订单：{goal}\n场景：{brief(scene_of(scene) or {'objects': []})}"}])
+    parsed = parse_json(msg.content or "")
     order = {k: [str(n) for n in (parsed.get(k) or []) if isinstance(n, str)] for k in ("pack", "keep_out", "upright")}
     order["keep_out"] = [n for n in order["keep_out"] if n not in order["pack"]]
     h._log(res, "order", order=order)
@@ -529,7 +488,7 @@ async def solve_world_model(h: Harness, robot, tools, goal: str, scene: str, res
         out = await h._call(robot, res, name, args, by="executor")
         res.tool_calls += 1
         observe(out)
-        return _parse(out)
+        return parse_json(out)
 
     async def look() -> None:
         observe(await h._call(robot, res, "get_scene", {}))
@@ -586,9 +545,9 @@ async def solve_world_model(h: Harness, robot, tools, goal: str, scene: str, res
         if item not in belief.covers:
             sc = {"objects": [{"name": n, "position": v["position"], "in_tray": v["in_tray"]}
                               for n, v in belief.seen.items() if n in belief.visible]}
-            question = COVER_PROMPT.format(item=item, scene=_brief(sc))
+            question = COVER_PROMPT.format(item=item, scene=brief(sc))
             m = h.llm.chat([{"role": "user", "content": h._with_memory(question)}])
-            cands = [c for c in (_parse(m.content or "").get("covers") or []) if c in belief.visible and c != item]
+            cands = [c for c in (parse_json(m.content or "").get("covers") or []) if c in belief.visible and c != item]
             belief.covers[item] = cands
             h._log(res, "hypothesis", item=item, covers=cands)
         return [c for c in belief.covers[item] if c not in belief.searched]
@@ -620,7 +579,7 @@ async def solve_world_model(h: Harness, robot, tools, goal: str, scene: str, res
         note = f"\n上一步：{last[0]}({last[1]}) -> {last[2] or 'ok'}" if last else ""
         m = h.llm.chat([{"role": "system", "content": h._with_memory(POLICY_PROMPT)},
                         {"role": "user", "content": f"订单：{goal}\n{belief.summary(order)}{note}"}])
-        d = _parse(m.content or "")
+        d = parse_json(m.content or "")
         return str(d.get("action", "done")), str(d.get("object", "")), str(d.get("reason", ""))
 
     policy = next_by_model if h.config.get("policy") == "llm" else next_by_rules
