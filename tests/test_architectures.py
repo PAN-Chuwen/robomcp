@@ -202,3 +202,14 @@ def test_upright_ignores_packed_items_whose_height_reads_low_in_the_tote():
     first = {"objects": [{"name": "orange_can", "position": [0.25, 0.0, 0.025], "in_tray": False}]}
     packed = {"objects": [{"name": "orange_can", "position": [0.12, 0.2, 0.006], "in_tray": True}]}
     assert _missing({"in_tray": ["orange_can"], "upright": ["orange_can"]}, packed, first) == []
+
+
+def test_a_malformed_planner_or_verifier_reply_does_not_end_the_episode():
+    # plan: planner, executor, verifier. Broken JSON from the planner and the verifier falls back (plan as if feasible,
+    # verdict "not passed") instead of raising out of Harness.run.
+    llm = Scripted([("say", '{"feasible": true, "steps": [}'), ("say", "完成"), ("say", '{"passed": tru')])
+    _, res = _run("plan", "hidden", llm)
+    plan = next(e for e in res.events if e["kind"] == "plan")["plan"]
+    verdict = next(e for e in res.events if e["kind"] == "verify")["verdict"]
+    assert plan["feasible"] is True and "unparsable" in plan["reason"]
+    assert verdict["passed"] is False and "unparsable" in verdict["reason"]
