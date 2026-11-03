@@ -6,6 +6,8 @@ import math
 from dataclasses import dataclass, field
 from typing import Callable
 
+from robomcp.layouts import HANOI_BLOCKS, PEG_B
+
 
 def _objs(scene: dict) -> dict:
     return {o["name"]: o for o in scene["objects"]}
@@ -59,6 +61,17 @@ def _in(scene: dict, tray: str) -> set[str]:
 
 def _drawer_closed(scene: dict, name: str = "drawer") -> bool:
     return scene["drawers"][name]["open_m"] < DRAWER_CLOSED_M
+
+
+def _hanoi_done(scene: dict) -> bool:
+    """All three blocks on B's peg, largest at the bottom, resting on each other, and the rule never broken."""
+    objs, base = _objs(scene), 0.0
+    for name, size in HANOI_BLOCKS:
+        x, y, z = objs[name]["position"]
+        if math.dist((x, y), PEG_B) > 0.015 or abs(z - (base + size / 2)) > 0.006:
+            return False
+        base += size
+    return not scene.get("rule_violations")
 
 
 TASKS = [
@@ -129,4 +142,12 @@ TASKS = [
          lambda b, a: _in_tray(a) == {"blue_cube"} and _drawer_closed(a), scene="cell_drawer"),
     Task("drawer_hidden", "reasoning", "订单：把蓝色方块装进箱子，别的东西不要装；做完后抽屉要关着",
          lambda b, a: _in_tray(a) == {"blue_cube"} and _drawer_closed(a), scene="cell_drawer"),
+    # hanoi: A's peg is out of B's reach and B's out of A's, so blocks cross through the lens peg or the relay spot; the
+    # larger-on-smaller rule is checked by the environment at every resting state (setup rules), not just at the end.
+    Task("hanoi", "reasoning",
+         "汉诺塔：A 臂旁边的桩 (0.12, 0.17) 上叠着三块方块，从下到上是蓝色（34 mm）、绿色（28 mm）、橙色（22 mm）。"
+         "把整叠移到 B 臂旁边的桩 (0.43, -0.17)，顺序不变。规则：一次只移一块，任何时候都不能把大块放在小块上面。"
+         "可以放方块的位置只有三个桩和交接点 (0.305, 0)；共享区的桩在 (0.245, 0)",
+         lambda b, a: _hanoi_done(a), scene="cell_hanoi",
+         scenario={"setup": {"rules": ["no_larger_on_smaller"]}}),
 ]

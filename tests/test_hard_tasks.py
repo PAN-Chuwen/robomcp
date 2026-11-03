@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from robomcp.agent.tasks import HEAVY, LIGHT, TASKS
-from robomcp.layouts import WEIGHT_CUBES, scene_layout
+from robomcp.layouts import HANOI_BLOCKS, PEG_A, PEG_B, PEG_LENS, RELAY_SPOT, WEIGHT_CUBES, scene_layout
 from robomcp.perception import make_perception
 from robomcp.sim import LOOK_Q, RAKE_TARGET_R, WEIGH_MIN_R, SkillError, TabletopSim
 
@@ -300,3 +300,75 @@ def test_b_holding_while_a_picks_collides_at_the_wrist_cameras(drawer):
     drawer.arms["b"].handle = None
     contacts = drawer.take_events()["arm_contacts"]
     assert any("a_camera_mount" in c["bodies"] for c in contacts)
+
+
+# -------------------------------------------------------------------- hanoi
+
+PEGS = {0: PEG_A, 1: PEG_LENS, 2: PEG_B}
+HANOI_ARM = {(0, 1): "a", (1, 0): "a", (1, 2): "b", (2, 1): "b"}  # A's peg is out of B's reach and B's out of A's
+
+
+@pytest.fixture(scope="module")
+def hanoi():
+    sim = _sim("cell_hanoi")
+    sim.setup = TASK["hanoi"].scenario["setup"]
+    return sim
+
+
+def _hanoi_moves(n: int, src: int, dst: int, via: int, out: list) -> list:
+    if n:
+        _hanoi_moves(n - 1, src, via, dst, out)
+        out.append((src, dst))
+        _hanoi_moves(n - 1, via, dst, src, out)
+    return out
+
+
+def _transfer(sim: TabletopSim, arm: str, block: str, dst: tuple[float, float], onto: str | None) -> None:
+    sim.pick(block, arm=arm)
+    if onto:
+        sim.place_on(onto, arm=arm)
+    else:
+        sim.place(*dst, arm=arm)
+    sim.look_pose(arm=arm)
+
+
+def _play(sim: TabletopSim, moves: list[tuple[int, int]]) -> None:
+    """Carry out peg moves; A <-> B goes through the relay spot (A puts it down, B picks it up, or back)."""
+    stacks = {0: [n for n, _ in HANOI_BLOCKS], 1: [], 2: []}
+    for src, dst in moves:
+        block, onto = stacks[src][-1], (stacks[dst][-1] if stacks[dst] else None)
+        if (src, dst) in HANOI_ARM:
+            _transfer(sim, HANOI_ARM[(src, dst)], block, PEGS[dst], onto)
+        else:
+            first, second = ("a", "b") if src == 0 else ("b", "a")
+            _transfer(sim, first, block, RELAY_SPOT, None)
+            _transfer(sim, second, block, PEGS[dst], onto)
+        stacks[dst].append(stacks[src].pop())
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+def test_the_seven_move_solution_with_relays_moves_the_tower(hanoi, seed):
+    before = _reset(hanoi, seed)
+    _play(hanoi, _hanoi_moves(3, 0, 2, 1, []))
+    after = hanoi.truth()
+    assert after["rule_violations"] == [] and TASK["hanoi"].check(before, after)
+    assert hanoi.take_events()["arm_contacts"] == []
+
+
+def test_unstacking_straight_onto_the_target_peg_breaks_the_rule(hanoi):
+    """The naive plan: move each block from the top of A's peg to B's peg. It ends upside down, and the monitor has
+    already recorded the first larger-on-smaller state."""
+    before = _reset(hanoi, 1)
+    _play(hanoi, [(0, 2)] * 3)
+    after = hanoi.truth()
+    assert [v["top"] for v in after["rule_violations"]][:1] == ["green_block"]
+    assert not TASK["hanoi"].check(before, after)
+
+
+def test_the_grasp_point_shifts_so_the_fixed_jaw_clears_a_wide_block(hanoi):
+    """The fixed jaw sits ~20 mm base-side of the tip: the tip moves 5 mm toward the base over the 34 mm block (8 mm
+    clearance instead of 3), 1 mm away from it over the 22 mm one."""
+    a = hanoi.arms["a"]
+    for name, shift in (("blue_block", -0.005), ("orange_block", 0.001)):
+        x, y = hanoi._grasp_point(a, name, 0.20, 0.0)
+        assert (x - 0.20, y) == pytest.approx((shift, 0.0), abs=1e-6)
