@@ -192,3 +192,14 @@ TASKS = [
 from robomcp.agent.tasks_cell import CELL_TASKS  # noqa: E402  (two-arm collaboration tasks; imports Task from here)
 
 TASKS += CELL_TASKS
+
+def select(spec: str) -> list[Task]:
+    """Tasks named by a comma-separated list of task keys or scene names (a scene name stands for all its tasks:
+    `clutter` is unblock, hidden, hidden_plain, clutter_order), in TASKS order, each once."""
+    keys = {t.key for t in TASKS}
+    scenes = {t.scene for t in TASKS}
+    wanted = [s.strip() for s in spec.split(",") if s.strip()]
+    unknown = [s for s in wanted if s not in keys and s not in scenes]
+    if unknown or not wanted:
+        raise ValueError(f"unknown tasks {unknown}: use task keys {sorted(keys)} or scenes {sorted(scenes)}")
+    return [t for t in TASKS if t.key in wanted or t.scene in wanted]

@@ -834,6 +834,49 @@ sim worker 每个 episode 一个进程，环境通过 MCP 对外，外部 agent 
   - 交接：A 取红块 → 放到 (0.275, 0.05) → A 回 LOOK_Q → B 取 → 放进料箱，成功，无臂间接触；4120 步（20.6 s 仿真）墙钟 0.21 s。
   - 同时启动的两个 move_to：两臂在同样的 196 个 tick 里都在动，两次运行轨迹逐位相同。两臂都去 (0.275, 0, 0.03)：都 blocked，记录到 `a_gripper|b_gripper` 峰值 126 N。
 
+### 42. 跨 episode 的记忆：把失败蒸馏成几句经验，冻结进 agent 版本
+
+- **我的问题**："把所有概念梳理一遍 然后我们实现进去"
+- **一开始的方案**：每一集都从零开始。照 ReasoningBank（arXiv 2509.25140）做最小版本：agent 配置加一个 `memory: {"lessons": [...]}`，
+  所有架构的模型提示词末尾列出这些经验；`memory.py` 负责 distill（一集 → 0–2 条经验）和 consolidate（合并去重，最多 12 条）；
+  `robomcp-agent learn` 按顺序跑 clutter seeds 1–10，每集之后蒸馏、合并、写 JSON；最后把经验冻结成平台上的 agent 版本，在全新的
+  seeds 11–20 上和普通 verify 配对比较（verify 的结果已有，hidden_plain 是 0/10，见第 39 条）。要回答的问题：一句学来的话能不能
+  代替手写的架构（hierarchical 的重新规划、world_model 的掀盖搜索）。
+- **遇到的问题**：
+  - 去重的兜底用 difflib 相似度，阈值 0.85 时，测试里 12 条"当 X 时，先 get_scene 再决定"这种同一句式的短经验被合并成了 11 条：
+    短句里共同的模板占了大部分字符。改成 0.9。
+  - 蒸馏器的输入一开始只有动作记录和"相机从没看到的物体"。离线用脚本模型在 hidden_plain seed 11 上跑一集 verify
+    （get_scene → report_infeasible → 校验者通过 → 真值判失败），动作记录里 get_scene 只显示 "scene read"，蒸馏器能知道
+    blue_cube 一直没被看到，却不知道桌上有个杯子，学不出"去杯子下面找"。真值事实里加上桌上有哪些物体，以及没被看到的物体和谁在同一处。
+  - oracle 感知能看到杯子下面的东西，所以 clutter 的学习阶段必须用相机模式（`--perception colour-depth` 之类）；`eval` 命令本身没有
+    感知参数，`learn` 加了一个，默认 oracle 和 eval 一致。
+  - 经验可能夹带测试集信息：坐标、seed、具体物体名。用 `screen` 过滤（小数、带单位的数字、括号里的数字、seed/种子、
+    这一集场景里的物体名），被过滤的写进 JSON 的 `dropped`。中文描述（"蓝色方块"）过滤不到，只能靠提示词和人工看。
+- **考虑过的方案**：
+  - 评估时让记忆继续更新：测试 seed 的结果会依赖跑的顺序，也不能复现。没选；经验放进 agent 配置，平台按配置算内容哈希，
+    评估时记忆只读，换一份经验就是另一个版本。
+  - 经验放在哪：系统提示词末尾（选了这个，前缀缓存不受影响），而不是每轮的用户消息。校验者不加，它只按事实判断；
+    看图的 inspect_image 也不加。
+  - 从哪些集蒸馏：只从失败和"成功但中途失败过 / 校验没过 / 检查没过"的集，顺利成功的不调模型，省 token。
+  - 合并只用规则还是用模型：已有经验时让模型合并（能改写、能标出来源编号），模型输出不能用（不是 JSON、空、超过 12 条、
+    含坐标或物体名）时退回规则去重（相似的以新的为准，保留最新的 12 条）；经验库为空时不调模型。
+  - 带经验的 verify 记成 "custom" 还是 "verify"：记成 verify，经验算内容不算设计；trace 的 start 事件里有完整配置，另有 `memory` 事件记条数。
+- **最后的方案**：
+  - `harness.py`：`_memory` 校验（98 行）、`memory_note`（111 行）、`harness_config` 接受 `memory`（136 行）、`Harness._with_memory`（246 行）、
+    `memory` 事件（362 行）；`architectures.py` 里执行者、规划者、反思者、world_model 的订单 / 盖子 / 策略问题都经过 `_with_memory`（`5f79bfd`）。
+  - `memory.py`：`trace_summary`（81 行）、`truth_diff`（128 行）、`screen`（157 行）、`distill`（173 行）、`dedupe` / `merge` /
+    `consolidate`（203–252 行）、`learn`（260 行，按 seed 顺序、每个 seed 跑所有任务，每集后重写 JSON：经验及来源 episode、
+    每集结果和 token、蒸馏 token 单独记、可以直接提交的 `agent_config`）（`d08e51f`、`c6fd2da`、`c16ef48`）。
+  - `cli.py` 的 `learn` 子命令、`tasks.select`（任务名或场景名）（`05eceb7`）。平台的 `AgentVersionCreate` 本来就调用
+    `harness_config`，不用改代码，只加了测试（`7391461`）。
+- **数据**：
+  - 测试：根目录 56 → 75（`tests/test_memory.py` 19 个），平台 unit 23 → 28；都是脚本模型，没有调用真实 LLM。
+  - 没有经验时提示词逐字节不变（verify 执行者、hierarchical 规划者、world_model 订单解析都测了；`lessons: []` 和不配 memory 的
+    所有消息完全相同）。
+  - 离线检查：假模型跑 `robomcp-agent learn --mode bare --tasks pack_missing --seeds 1`，JSON 和 `agent_config` 正常写出；
+    hidden_plain seed 11 的脚本失败集，蒸馏器看到 "blue_cube 和 cyan_cup 在同一处（被盖住或挡住）"。
+  - 实验（seeds 1–10 学习、11–20 测试）还没跑，没有结果。
+
 ### 43. 双臂 MCP 工具：锁步时钟放进 server，一个挂住的测试和一个回放 bug
 
 - **我的问题**："spawn agents to get the job done. for more complex scenario, plan first, give me concrete scenario scene"（多臂协作的服务端部分：两条臂各自调用工具、在同一个时钟上并行）

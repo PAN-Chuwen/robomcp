@@ -40,6 +40,8 @@ robomcp/
 │                                   #   arm_busy), handover through the lens, arm-arm contacts
 │   ├── test_multi_arm_server.py    # MCP tools on the cell: lockstep clock and agent groups, wait, run_parallel,
 │                                   #   rejected calls, gate per arm, replay with delayed slips, harness batching
+│   ├── test_memory.py              # memory option: lessons in each architecture's prompts (none: unchanged);
+│                                   #   distil filter, consolidate merge / fallback, learn loop provenance
 │   ├── test_perception.py          # camera estimates, hidden objects absent, seeded sensor error
 │   ├── test_replay.py              # replay reproduces scripted runs (also noisy camera), flags divergence
 │   ├── test_scene_export.py        # 3D replay geometry covers every logged body
@@ -77,7 +79,7 @@ robomcp/
     └── agent/
         ├── llm.py                  # OpenAI-compatible client (DeepSeek / Gemini), token + cache accounting
         ├── harness.py              # Harness: executor loop, planner and verifier sub-agents, traces; config axes
-        │                           #   (harness, planning, verification, reobserve, recovery), presets
+        │                           #   (harness, planning, verification, reobserve, recovery), presets; memory option
         ├── architectures.py        # closed_loop (world state + code checks), hierarchical (subtasks with
         │                           #   postconditions, reflector), orchestrator (thinking tools: planner, verifier, VLM),
         │                           #   code (the model writes a program over the skills), dsh (DeepSeek Harness loop:
@@ -86,15 +88,17 @@ robomcp/
         ├── coordination.py         # two arms: central (one LLM, parallel calls → run_parallel), central_critique
         │                           #   (planner + a critic per arm over state-action history), dialog (an LLM per arm,
         │                           #   message board), dag (dependency graph dispatched in waves); code reach / lens checks
+        ├── memory.py               # lessons across episodes: distil (from failures, with truth in hindsight),
+        │                           #   screen (no coordinates / seeds / object names), consolidate (≤ 12), learn loop
         ├── tasks.py                # eval tasks with scene-based success checks; each names its scene and
-        │                           #   scenario (items pre-placed in the tote, a co-worker who unpacks one)
+        │                           #   scenario (items pre-placed in the tote, a co-worker who unpacks one); select()
         ├── tasks_cell.py           # two-arm collaboration tasks (relay, relay_slip, tower, two_orders, contested),
         │                           #   registered into tasks.TASKS
         ├── replay.py               # re-run an episode log on a fresh sim (several arms: one task per agent group
         │                           #   through the clock), compare each step (scene, ok / message / error, grams,
         │                           #   run_parallel results) and its start / end step, write viewer
         ├── replay.html             # static replay viewer (frames + timeline + per-step check)
-        ├── cli.py                  # robomcp-agent run | eval | replay | console
+        ├── cli.py                  # robomcp-agent run | eval | learn | replay | console
         ├── console.py              # web console server (MJPEG stream, events, POST /run)
         └── console.html            # console page
 packages/
@@ -184,6 +188,8 @@ uv sync
 uv run robomcp-server                                   # MCP server over stdio
 uv run robomcp-agent run "把红色方块放进托盘" --mode plan --seed 1 --slip 0.5 --slip-mode delayed
 uv run robomcp-agent eval --modes bare,verify,plan --seeds 1,2 [--slip 0.5 --slip-mode delayed]
+uv run robomcp-agent learn --mode verify --tasks clutter --seeds 1-10 --perception colour-depth \
+    --out out/memory/verify-clutter.json                # build a lesson bank; jq .agent_config gives the version config
 uv run robomcp-agent replay out/traces/<run>.jsonl      # exit 1 if any step diverges from the log
 uv run robomcp-agent console                            # http://127.0.0.1:8765
 uv run pytest
@@ -225,7 +231,13 @@ API key: `DEEPSEEK_API_KEY` or `GEMINI_API_KEY` in `.env` (gitignored); on macOS
   `central` | `central_critique` | `dialog` | `dag`; all but the first three set `harness`), and any axis overrides it: `policy` (`code` | `llm`, world_model only), `planning` (`none` | `upfront`), `verification` (`none` | `end`), `reobserve` (bool: read the
   scene again before accepting "done"), `recovery` (`free` | `guided`: hint per failure code). See `harness.AXES`.
   `executor_model` (a model name) runs the executor loop on a second model; planner, verifier and reflector stay on
-  the main one.
+  the main one. `memory` (`{"lessons": [str, …]}`, ≤ 12, each ≤ 300 chars) appends the lessons to every model-facing
+  prompt except verifiers' (`harness.memory_note`; no lessons: prompts unchanged) and logs a `memory` trace event; the
+  mode name stays the preset's. Frozen in the agent version, so its content hash pins the bank.
+- `robomcp-agent learn --mode M --tasks <keys or scene> --seeds 1-10 --out F [--perception P --slip S --slip-mode D]`:
+  runs seed by seed, every task per seed, with the bank as it stands; after each episode that failed or needed
+  recovery it distils ≤ 2 lessons and consolidates; rewrites F after every episode (lessons with source episodes,
+  per-episode outcome and usage, distillation usage apart, `agent_config` ready to POST as an agent version).
 - Env read by the server: `ROBOMCP_SCENE` (`tabletop` | `kitting` | `clutter` | `cell` | `cell_weights` | `cell_rake` |
   `cell_drawer` | `cell_hanoi` | `cell_bin` | `cell_restock` | `cell_tower` | `cell_orders` | `cell_contested`: two
   arms; `reset_scene(seed)` lays `cell` and the `cell_*` task scenes out with `layouts.scene_layout`), `ROBOMCP_SETUP`

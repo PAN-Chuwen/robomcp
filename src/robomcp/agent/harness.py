@@ -66,6 +66,8 @@ VERIFIER_PROMPT = """你是校验者。对比执行前和执行后的场景，�
 # policy (world_model only): "code" picks each step by fixed rules over the world model, "llm" asks the model.
 # executor_model (free, not an axis): a second model for the executor loop; the planner, verifier and reflector
 # stay on the main model (Plan-and-Act: a strong planner over a cheap executor).
+# memory (free, not an axis): {"lessons": [str, ...]} learned on earlier episodes (robomcp.agent.memory). Part of the
+# agent version's config, so its content hash pins the snapshot: lessons are read-only while an experiment runs.
 AXES: dict[str, tuple] = {"harness": ("classic", "closed_loop", "hierarchical", "orchestrator", "code", "dsh",
                                       "world_model", "central", "central_critique", "dialog", "dag"),
                           "policy": ("code", "llm"),
@@ -105,6 +107,31 @@ RECOVERY_HINTS = {
 }
 
 
+MAX_LESSONS, MAX_LESSON_CHARS = 12, 300
+MEMORY_HEADER = "以往任务里总结的经验（来自别的场景，仅供参考；和当前场景或任务冲突时，以当前场景和任务为准）："
+
+
+def _memory(value) -> dict:
+    """Validate the `memory` option: exactly {"lessons": [...]}, at most MAX_LESSONS non-empty strings."""
+    if not isinstance(value, dict) or set(value) != {"lessons"} or not isinstance(value["lessons"], list):
+        raise ValueError('memory must be {"lessons": [str, ...]}')
+    lessons = value["lessons"]
+    if len(lessons) > MAX_LESSONS:
+        raise ValueError(f"memory holds at most {MAX_LESSONS} lessons")
+    for lesson in lessons:
+        if not isinstance(lesson, str) or not lesson.strip() or len(lesson) > MAX_LESSON_CHARS:
+            raise ValueError(f"each lesson must be a non-empty string of at most {MAX_LESSON_CHARS} characters")
+    return {"lessons": list(lessons)}
+
+
+def memory_note(config: dict) -> str:
+    """The lessons section appended to model-facing prompts; empty without lessons, so prompts stay unchanged."""
+    lessons = (config.get("memory") or {}).get("lessons") or []
+    if not lessons:
+        return ""
+    return "\n\n" + MEMORY_HEADER + "\n" + "\n".join(f"- {lesson}" for lesson in lessons)
+
+
 def harness_config(config: dict | None = None) -> dict:
     """A full axis configuration: the preset named by `mode` (default plan), overridden per axis."""
     config = dict(config or {})
@@ -121,6 +148,8 @@ def harness_config(config: dict | None = None) -> dict:
         if not isinstance(config["executor_model"], str):
             raise ValueError("executor_model must be a model name")
         out["executor_model"] = config["executor_model"]
+    if config.get("memory") is not None:
+        out["memory"] = _memory(config["memory"])
     return out
 
 
@@ -201,7 +230,9 @@ class Harness:
                  llm: LLM | None = None, trace_dir: Path = TRACE_DIR, perception: dict | None = None,
                  scene: str = "tabletop", config: dict | None = None, scenario: dict | None = None):
         self.config = harness_config({"mode": mode, **(config or {})})
-        self.mode = mode if self.config == PRESETS.get(mode) else "custom"
+        # Lessons are content, not design: verify with lessons is still verify.
+        design = {k: v for k, v in self.config.items() if k != "memory"}
+        self.mode = mode if design == PRESETS.get(mode) else "custom"
         self.max_turns, self.max_verify, self.verbose = max_turns, max_verify, verbose
         self.on_event, self.live = on_event, live  # on_event(dict) feeds the web console
         self.slip = slip  # probability of a silent placement failure injected by the simulator
@@ -244,11 +275,16 @@ class Harness:
             return f"ok={d['ok']} {d.get('message', '')}"
         return "scene read"
 
+    def _with_memory(self, prompt: str) -> str:
+        """A model-facing prompt with the learned lessons appended (unchanged without lessons). Not for verifiers:
+        they judge from facts."""
+        return prompt + memory_note(self.config)
+
     # --------------------------------------------------------------- sub-agents
 
     def _plan(self, goal: str, scene: str) -> dict:
         msg = self.llm.chat([
-            {"role": "system", "content": PLANNER_PROMPT},
+            {"role": "system", "content": self._with_memory(PLANNER_PROMPT)},
             {"role": "user", "content": f"任务：{goal}\n当前场景：{scene}"},
         ])
         return _json(msg.content or "") or {"feasible": True, "reason": "planner output unparsable", "steps": []}
@@ -388,6 +424,8 @@ class Harness:
                   slip_mode=self.slip_mode, perception=self.perception, scene=self.scene, trace_version=TRACE_VERSION, episode_log=Path(res.episode_log).name,
                   mujoco=mujoco.__version__, model=self.llm.model)
         self.arms = None
+        if "memory" in self.config:
+            self._log(res, "memory", lessons=len(self.config["memory"]["lessons"]))
         async with Client(_server_params(Path(res.episode_log), self.live, self.slip, self.slip_mode,
                                          self.perception, self.scene, self.scenario)) as robot:
             reset = _json(await self._call(robot, res, "reset_scene", {"seed": seed} if seed is not None else {}))
@@ -434,7 +472,8 @@ class Harness:
                 return
             user += "\n计划步骤：" + "；".join(plan.get("steps", []))
 
-        messages = [{"role": "system", "content": EXECUTOR_PROMPT}, {"role": "user", "content": user}]
+        messages = [{"role": "system", "content": self._with_memory(EXECUTOR_PROMPT)},
+                    {"role": "user", "content": user}]
         res.final_text = await self._executor(robot, tools, messages, res)
 
         if self.config["verification"] == "end":

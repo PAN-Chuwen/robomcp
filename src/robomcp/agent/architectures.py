@@ -21,6 +21,8 @@
 
 Each solver is `async (harness, robot, tools, goal, scene, res) -> None`, like Harness._solve, and leaves
 `res.final_text` set. Robot calls go through `harness._call`, so step numbers keep matching the episode log.
+Model-facing prompts (executors, planners, the reflector, world_model's order / cover / policy questions) go through
+`harness._with_memory`, which appends learned lessons when the config has them; verifiers judge from facts and do not.
 """
 
 from __future__ import annotations
@@ -135,7 +137,7 @@ async def solve_closed_loop(h: Harness, robot, tools, goal: str, scene: str, res
         return (f"完成前复查发现变化：{'；'.join(changed)}。最新场景：{_brief(sc) if sc else out}\n"
                 "如果任务确实已经完成，简短确认；否则继续操作。")
 
-    messages = [{"role": "system", "content": EXECUTOR_PROMPT + CLOSED_LOOP_NOTE},
+    messages = [{"role": "system", "content": h._with_memory(EXECUTOR_PROMPT + CLOSED_LOOP_NOTE)},
                 {"role": "user", "content": f"任务：{goal}"}]
     res.final_text = await h._executor(robot, tools, messages, res, on_result=on_result, on_done=on_done)
 
@@ -188,7 +190,7 @@ async def solve_hierarchical(h: Harness, robot, tools, goal: str, scene: str, re
 
     def plan(current: str, done: list[str]) -> dict:
         done_note = f"\n已经完成的子任务：{'；'.join(done)}" if done else ""
-        msg = h.llm.chat([{"role": "system", "content": PLANNER_B},
+        msg = h.llm.chat([{"role": "system", "content": h._with_memory(PLANNER_B)},
                           {"role": "user", "content": f"任务：{goal}{done_note}\n当前场景：{current}"}])
         p = _parse(msg.content or "")
         return {"infeasible": p.get("infeasible") or [], "subtasks": p.get("subtasks") or []}
@@ -208,7 +210,7 @@ async def solve_hierarchical(h: Harness, robot, tools, goal: str, scene: str, re
         while True:
             h._log(res, "subtask", goal=sub.get("goal"), expect=expect, attempt=attempts + 1)
             current = await h._call(robot, res, "get_scene", {})
-            messages = [{"role": "system", "content": EXECUTOR_PROMPT + SUB_EXECUTOR_NOTE},
+            messages = [{"role": "system", "content": h._with_memory(EXECUTOR_PROMPT + SUB_EXECUTOR_NOTE)},
                         {"role": "user", "content": f"总任务：{goal}\n当前子任务：{sub.get('goal')}\n"
                          f"完成后应满足：{json.dumps(expect, ensure_ascii=False)}\n{advice}\n当前场景：{current}"}]
             await h._executor(robot, tools, messages, res, max_turns=8)
@@ -234,7 +236,7 @@ async def solve_hierarchical(h: Harness, robot, tools, goal: str, scene: str, re
                 break
             attempts += 1
             recent = [f"第{s}步 {t}: {c}" for s, t, c in res.failures[-6:]]
-            msg = h.llm.chat([{"role": "system", "content": REFLECTOR_PROMPT},
+            msg = h.llm.chat([{"role": "system", "content": h._with_memory(REFLECTOR_PROMPT)},
                               {"role": "user", "content": f"子任务：{sub.get('goal')}\n预期：{json.dumps(expect, ensure_ascii=False)}\n"
                                f"没满足的条件：{'；'.join(missing)}\n最近的失败码：{'；'.join(recent) or '无'}\n"
                                f"子任务前的场景：{current}\n子任务后的场景：{after}"}])
@@ -259,7 +261,7 @@ async def solve_hierarchical(h: Harness, robot, tools, goal: str, scene: str, re
         missing = _missing(final_expect, _scene_of(after), first)
         h._log(res, "check", goal="final check", passed=not missing, missing=missing)
         if missing:
-            messages = [{"role": "system", "content": EXECUTOR_PROMPT + SUB_EXECUTOR_NOTE},
+            messages = [{"role": "system", "content": h._with_memory(EXECUTOR_PROMPT + SUB_EXECUTOR_NOTE)},
                         {"role": "user", "content": f"总任务：{goal}\n最终检查没通过：{'；'.join(missing)}。"
                          f"把场景恢复到应满足的条件：{json.dumps(final_expect, ensure_ascii=False)}\n当前场景：{after}"}]
             await h._executor(robot, tools, messages, res, max_turns=8)
@@ -297,7 +299,7 @@ async def solve_orchestrator(h: Harness, robot, tools, goal: str, scene: str, re
     async def consult_planner(args: dict) -> str:
         res.think_calls += 1
         current = await h._call(robot, res, "get_scene", {})
-        msg = h.llm.chat([{"role": "system", "content": PLANNER_PROMPT},
+        msg = h.llm.chat([{"role": "system", "content": h._with_memory(PLANNER_PROMPT)},
                           {"role": "user", "content": f"任务：{goal}\n问题：{args.get('question', '')}\n当前场景：{current}"}])
         h._log(res, "think", tool="consult_planner", question=args.get("question"), answer=msg.content)
         return msg.content or ""
@@ -329,7 +331,7 @@ async def solve_orchestrator(h: Harness, robot, tools, goal: str, scene: str, re
         return msg.content or ""
 
     handlers = {"consult_planner": consult_planner, "verify": verify, "inspect_image": inspect_image}
-    messages = [{"role": "system", "content": EXECUTOR_PROMPT + ORCHESTRATOR_NOTE},
+    messages = [{"role": "system", "content": h._with_memory(EXECUTOR_PROMPT + ORCHESTRATOR_NOTE)},
                 {"role": "user", "content": f"任务：{goal}\n当前场景：{scene}"}]
     res.final_text = await h._executor(robot, tools + THINK_TOOLS, messages, res, max_turns=h.max_turns + 10,
                                        handlers=handlers)
@@ -374,7 +376,7 @@ async def solve_code(h: Harness, robot, tools, goal: str, scene: str, res: RunRe
 
     The program runs in this process with a reduced set of builtins and no imports. That keeps honest mistakes
     out, not a determined attacker: run untrusted models in the worker's container."""
-    messages = [{"role": "system", "content": CODE_PROMPT},
+    messages = [{"role": "system", "content": h._with_memory(CODE_PROMPT)},
                 {"role": "user", "content": f"任务：{goal}\n当前场景：{scene}"}]
     for attempt in range(1, MAX_PROGRAMS + 1):
         msg = h.llm_exec.chat(messages)
@@ -464,7 +466,7 @@ async def solve_dsh(h: Harness, robot, tools, goal: str, scene: str, res: RunRes
         task = str(args.get("task", ""))
         current = await h._call(robot, res, "get_scene", {})
         h._log(res, "delegate", task=task, phase="start")
-        sub = [{"role": "system", "content": EXECUTOR_PROMPT + SUB_EXECUTOR_NOTE},
+        sub = [{"role": "system", "content": h._with_memory(EXECUTOR_PROMPT + SUB_EXECUTOR_NOTE)},
                {"role": "user", "content": f"任务：{task}\n当前场景：{current}"}]
         out = await h._executor(robot, tools, sub, res, max_turns=8)
         h._log(res, "delegate", task=task, phase="end", result=out)
@@ -500,7 +502,7 @@ async def solve_dsh(h: Harness, robot, tools, goal: str, scene: str, res: RunRes
             h._log(res, "compaction", shrunk=shrunk, kept=KEEP_TOOL_RESULTS)
 
     handlers = {"todo_write": todo_write, "delegate": delegate, "goal_update": goal_update}
-    messages = [{"role": "system", "content": EXECUTOR_PROMPT + DSH_NOTE},
+    messages = [{"role": "system", "content": h._with_memory(EXECUTOR_PROMPT + DSH_NOTE)},
                 {"role": "user", "content": f"目标：{goal}\n当前场景：{scene}"}]
     final = await h._executor(robot, tools + DSH_TOOLS, messages, res, max_turns=h.max_turns + 10,
                               on_done=on_done, handlers=handlers, on_step=on_step)
@@ -593,7 +595,7 @@ async def solve_world_model(h: Harness, robot, tools, goal: str, scene: str, res
         return sc
 
     observe(scene)
-    msg = h.llm.chat([{"role": "system", "content": ORDER_PROMPT},
+    msg = h.llm.chat([{"role": "system", "content": h._with_memory(ORDER_PROMPT)},
                       {"role": "user", "content": f"订单：{goal}\n场景：{_brief(_scene_of(scene) or {'objects': []})}"}])
     parsed = _parse(msg.content or "")
     order = {k: [str(n) for n in (parsed.get(k) or []) if isinstance(n, str)] for k in ("pack", "keep_out", "upright")}
@@ -661,7 +663,8 @@ async def solve_world_model(h: Harness, robot, tools, goal: str, scene: str, res
         if item not in belief.covers:
             sc = {"objects": [{"name": n, "position": v["position"], "in_tray": v["in_tray"]}
                               for n, v in belief.seen.items() if n in belief.visible]}
-            m = h.llm.chat([{"role": "user", "content": COVER_PROMPT.format(item=item, scene=_brief(sc))}])
+            question = COVER_PROMPT.format(item=item, scene=_brief(sc))
+            m = h.llm.chat([{"role": "user", "content": h._with_memory(question)}])
             cands = [c for c in (_parse(m.content or "").get("covers") or []) if c in belief.visible and c != item]
             belief.covers[item] = cands
             h._log(res, "hypothesis", item=item, covers=cands)
@@ -692,7 +695,7 @@ async def solve_world_model(h: Harness, robot, tools, goal: str, scene: str, res
 
     def next_by_model(last: tuple[str, str, str | None] | None) -> tuple[str, str, str]:
         note = f"\n上一步：{last[0]}({last[1]}) -> {last[2] or 'ok'}" if last else ""
-        m = h.llm.chat([{"role": "system", "content": POLICY_PROMPT},
+        m = h.llm.chat([{"role": "system", "content": h._with_memory(POLICY_PROMPT)},
                         {"role": "user", "content": f"订单：{goal}\n{belief.summary(order)}{note}"}])
         d = _parse(m.content or "")
         return str(d.get("action", "done")), str(d.get("object", "")), str(d.get("reason", ""))
