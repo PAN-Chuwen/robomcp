@@ -24,6 +24,8 @@ robomcp/
 ├── tests/
 │   ├── test_architectures.py       # code, dsh, hierarchical and world_model driven by a scripted model
 │   ├── test_clutter.py             # a cup hides an item until lifted; a box behind an item must be moved first
+│   ├── test_hard_tasks.py          # weights / rake / drawer cells: scripted policies per seed, naive ones fail;
+│                                   #   place_on at level 4
 │   ├── test_kitting.py             # cluttered layouts, orders checked from truth, infeasible needs a report
 │   ├── test_multi_arm.py           # two-arm cell: per-arm IK reach, scheduler (simultaneous, deterministic,
 │                                   #   arm_busy), handover through the lens, arm-arm contacts
@@ -33,11 +35,14 @@ robomcp/
 │   ├── test_safety.py              # gate blocks unsafe coordinates before anything moves
 │   └── test_sim.py                 # grasp signal, failure codes, stall detection, IK budget, contacts
 └── src/robomcp/
-    ├── sim.py                      # TabletopSim: scenes (tabletop | kitting | clutter | cell), arms as objects (Arm:
-    │                               #   prefix, base pose, qpos/ctrl addresses), mink IK in the arm's frame, pick/place
-    │                               #   skills as step generators + lockstep scheduler (start / advance, Job), stall
-    │                               #   detection, contact monitor (arm-arm too), pose track, look pose, rendering,
-    │                               #   live frames, real-time pacing, failure injection (legacy slip)
+    ├── sim.py                      # TabletopSim: scenes (tabletop | kitting | clutter | cell | cell_weights |
+    │                               #   cell_rake | cell_drawer), arms as objects (Arm: prefix, base pose, qpos/ctrl
+    │                               #   addresses), mink IK in the arm's frame, skills as step generators (pick/place,
+    │                               #   place_on, weigh, grip_handle / pull / release, rake) + lockstep scheduler (start /
+    │                               #   advance, Job), trays and drawers found by geom name, stall detection, contact
+    │                               #   monitor (arm-arm too), pose track, look pose, rendering, live frames, real-time
+    │                               #   pacing, failure injection (legacy slip)
+    ├── layouts.py                  # seeded layouts for the cell_* scenes (pure functions of a Random)
     ├── perception.py               # Perception seam: oracle | seg-depth | colour-depth (top RGB-D camera)
     ├── server.py                   # MCP server (MCPServer, stdio): 12 async tools; writes the episode log
     ├── safety.py                   # deterministic gate on move_to / place_at coordinates
@@ -45,8 +50,11 @@ robomcp/
     ├── model/                      # SO-101 MJCF + STL meshes (MuJoCo Menagerie, Apache-2.0); scene.xml
     │                               #   (three cubes, tray), kitting.xml (cubes, can, soap, walled tote), clutter.xml
     │                               #   (kitting + a tall box that blocks the jaw, an upside-down cup that hides an item),
-    │                               #   cell.xml (two SO-101 attached as a_ / b_ facing each other 0.55 m apart, cubes in
-    │                               #   A's region, walled tote in B's)
+    │                               #   cell_base.xml (included by every cell*.xml: two SO-101 attached as a_ / b_ facing
+    │                               #   each other 0.55 m apart, table, top camera), cell.xml (cubes in A's region,
+    │                               #   tote in B's), cell_weights.xml (look-alike 20 g / 100 g cubes, tote_a, tote_b),
+    │                               #   cell_rake.xml (cube out of reach, rake on a rack), cell_drawer.xml (spring
+    │                               #   drawer with a cube inside, tote in B's region)
     └── agent/
         ├── llm.py                  # OpenAI-compatible client (DeepSeek / Gemini), token + cache accounting
         ├── harness.py              # Harness: executor loop, planner and verifier sub-agents, traces; config axes
@@ -219,6 +227,12 @@ API key: `DEEPSEEK_API_KEY` or `GEMINI_API_KEY` in `.env` (gitignored); on macOS
   + `advance(until=…)` run several arms on one clock. A new motion must be a `*_steps` generator, or it cannot run
   alongside another arm. Arm keys: `a` (single-arm scenes, prefix ""), `a` / `b` in the cell (prefixes `a_` / `b_`).
   Multi-arm `observe()` / `truth()` carry `grippers: {key: …}` instead of `gripper`; idle arms park at `LOOK_Q`.
+- Sim-only skills (not MCP tools yet): `place_on(name)` (stack hover min(top + 0.094, 0.138)), `weigh()` (grams from
+  joint torques, ±3 g seeded noise; `too_close_to_weigh` nearer than 0.25 m), `grip_handle(drawer)` / `pull(dx, dy)` /
+  `release()` (any other move while gripping: `holding_handle`), `rake(name)` (`in_reach` if pickable already). Scenes
+  with several trays report `trays` by name and each object's `container` (no `tray` / `distance_to_tray_m`); scenes
+  with drawers add `drawers` (handle, `open_m`, `opens_toward`). Trays are bodies with a `<body>_floor` geom, drawers
+  slide-joint bodies with a `<body>_handle` geom; a layout entry may carry a support height (`(x, y, yaw, z)`).
 - MCP SDK v2 exposes tool schemas as `input_schema` (not `inputSchema`).
 - `reset(seed)` seeds the failure-injection RNG; same seed + same actions reproduce the same failures (seed 1 slips on the first placement — used for demos).
 - When changing harness prompts or tools, rerun the eval in both the ideal and the delayed-failure setting and report the numbers as they are.
