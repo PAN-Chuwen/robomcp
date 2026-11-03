@@ -33,7 +33,7 @@ from robomcp.agent.plugins.state_tracker import StateTracker
 from robomcp.agent.plugins.thinking_tools import ThinkingTools
 from robomcp.agent.plugins.two_arm import TwoArm
 from robomcp.agent.plugins.verify import Verify
-from robomcp.agent.prompts import EXECUTOR_PROMPT, MEMORY_HEADER
+from robomcp.agent.prompts import MEMORY_HEADER
 
 TRACE_DIR = PROJECT_ROOT / "out" / "traces"
 # v3: the trace holds the agent side (plan, tool calls, verdicts); each robot call carries the index of its step
@@ -387,30 +387,11 @@ class Harness:
         return self._finish(res, t0)
 
     async def _solve(self, robot: Client, tools: list[dict], goal: str, scene: str, res: RunResult) -> None:
-        self._run = run = Run(self, robot, res, goal, scene, tools, self.run_plugins())
-        if self.config["harness"] not in CLASSIC_PRESETS:
-            from robomcp.agent import architectures, coordination
+        from robomcp.agent.skeletons import SKELETONS  # the skeletons import this module (types, _call)
 
-            solvers = {**architectures.SOLVERS, **coordination.SOLVERS}
-            await solvers[self.config["harness"]](self, robot, tools, goal, scene, res)
-            return
-        # The classic skeleton: plugins before the loop (planning may end the run), the executor loop, then plugins
-        # after it (verify may send the executor back with a fresh turn budget).
-        notes = "".join(p.note for p in run.plugins)
-        messages = [{"role": "system", "content": self._with_memory(EXECUTOR_PROMPT + notes)},
-                    {"role": "user", "content": f"任务：{goal}"}]
-        for p in run.plugins:
-            if await p.before_loop(run, messages) is not None:
-                return
-        while True:
-            res.final_text = await tool_loop(run, messages, tools, run.plugins)
-            again = None
-            for p in run.plugins:
-                if again := await p.after_loop(run):
-                    break
-            if not again:
-                return
-            messages.append({"role": "user", "content": again})
+        self._run = Run(self, robot, res, goal, scene, tools, self.run_plugins())
+        harness = self.config["harness"]
+        await SKELETONS["classic" if harness in CLASSIC_PRESETS else harness](self, robot, tools, goal, scene, res)
 
     def _finish(self, res: RunResult, t0: float) -> RunResult:
         res.seconds = round(time.time() - t0, 1)

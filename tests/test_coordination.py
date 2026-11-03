@@ -17,6 +17,8 @@ from openai.types.chat.chat_completion_message_function_tool_call import (
 
 from robomcp.agent import coordination as co
 from robomcp.agent import prompts
+from robomcp.agent.skeletons.dag import graph as dag_graph
+from robomcp.agent.skeletons.dag import wave_of as dag_wave
 from robomcp.agent.harness import Harness, harness_config
 from robomcp.agent.llm import Usage
 from robomcp.eval.tasks import TASKS
@@ -136,21 +138,21 @@ def test_lens_is_one_arms_at_a_time():
 
 
 def test_dag_wave_parks_an_arm_in_the_way_and_refuses_what_an_arm_cannot_reach():
-    nodes, _ = co._graph({"nodes": [{"id": "1", "arm": "b", "tool": "pick", "args": {"object_name": "red_cube"}}]},
+    nodes, _ = dag_graph({"nodes": [{"id": "1", "arm": "b", "tool": "pick", "args": {"object_name": "red_cube"}}]},
                          "", ["a", "b"])
     in_way = _scene(a_tip=(*S1, 0.08), objects=[("red_cube", *S1)])
-    batch, refused = co._wave(nodes, ["a", "b"], in_way)
+    batch, refused = dag_wave(nodes, ["a", "b"], in_way)
     assert [(a, t) for a, t, _, n in batch] == [("a", "park")] and batch[0][3] is None and not refused
     parked = _scene(objects=[("red_cube", *S1)])
-    batch, _ = co._wave(nodes, ["a", "b"], parked)
+    batch, _ = dag_wave(nodes, ["a", "b"], parked)
     assert [(a, t) for a, t, _, n in batch] == [("b", "pick")]
     slid = _scene(objects=[("red_cube", 0.19, 0.04)])  # 0.36 m from b's base: out of its ring
-    batch, refused = co._wave(nodes, ["a", "b"], slid)
+    batch, refused = dag_wave(nodes, ["a", "b"], slid)
     assert not batch and refused[0][1].startswith("b 够不到")
 
 
 def test_dag_graph_drops_malformed_nodes_and_unknown_dependencies():
-    nodes, notes = co._graph({"nodes": [{"id": "1", "arm": "c", "tool": "pick"}, {"id": "2", "arm": "a", "tool": "fly"},
+    nodes, notes = dag_graph({"nodes": [{"id": "1", "arm": "c", "tool": "pick"}, {"id": "2", "arm": "a", "tool": "fly"},
                                         {"id": "3", "arm": "both", "tool": "park", "after": ["1", "9"]}]}, "r1.", ["a", "b"])
     assert [(n.id, n.arm, n.after) for n in nodes] == [("r1.3", "both", [])] and len(notes) == 2
 
