@@ -154,6 +154,7 @@ class SkillError(RuntimeError):
     tray_full, unreachable (no IK solution within IK_MAX_RESIDUAL_M), blocked (the arm stalled),
     arm_busy (a skill was started on an arm that is still running one), unknown_arm.
     Drawers: holding_handle (any move but pull / release while the arm grips a handle: release first).
+    Rules monitored in truth, not raised: setup {"rules": ["no_larger_on_smaller"]} records `rule_violations`.
     place_on: invalid_target (onto the object in the gripper). weigh: too_close_to_weigh (nearer than WEIGH_MIN_R).
     rake: in_reach (the item is near enough to pick).
     """
@@ -378,6 +379,7 @@ class TabletopSim:
         self._seen.clear()
         self.perception.reset(seed)
         self.reported_infeasible: str | None = None  # set by the report_infeasible tool, read by task checks
+        self.rule_violations: list[dict] = []  # task rules broken at some point (setup["rules"]), for scoring
         mujoco.mj_resetData(self.model, self.data)
         # With two arms, an idle arm parks upright: at HOME_Q it was in the partner's way (5 / 20 handover
         # placements blocked, arm-arm contact up to 27 N); at LOOK_Q 20 / 20 (docs/multi-arm-plan.md).
@@ -507,6 +509,7 @@ class TabletopSim:
     def observe(self) -> dict:
         """The agent's view: what perception sees now, and proprioception (holding is a bool: the gripper cannot
         tell what). Objects the camera cannot see are absent; camera modes add each object's visible fraction."""
+        self._check_rules()
         seen = self._detect()
         scene = self._scene([self._state(n, p) for n, p in seen.items()],
                             {k: self.gripper_holding(k) for k in self.arms})
@@ -518,9 +521,32 @@ class TabletopSim:
 
     def truth(self) -> dict:
         """The true scene, same shape as observe(); holding names the object."""
+        self._check_rules()
         truth = {**self._scene([self.object_state(n) for n in self.objects], {k: self.held_object(k) for k in self.arms}),
                  "reported_infeasible": self.reported_infeasible}
+        if self.setup.get("rules"):
+            truth["rule_violations"] = list(self.rule_violations)
         return truth
+
+    def _check_rules(self) -> None:
+        """Record a task rule broken in the current resting state (after every skill and observation): with
+        "no_larger_on_smaller", a block resting on a narrower one. Physics does not punish it (a 34 mm block stays on
+        a 22 mm one), so it is checked here, from truth, the way a referee would."""
+        if "no_larger_on_smaller" not in self.setup.get("rules", []):
+            return
+        pos = {n: self.data.xpos[self.model.body(n).id] for n in self.objects}
+        for top in self.objects:
+            for bottom in self.objects:
+                if top == bottom:
+                    continue
+                (wt, ht), (wb, hb) = self._extent(top), self._extent(bottom)
+                pt, pb = pos[top], pos[bottom]
+                resting = (np.hypot(*(pt[:2] - pb[:2])) < wb
+                           and abs((pt[2] - ht) - (pb[2] + hb)) < 0.004)
+                seen = any(v["top"] == top and v["bottom"] == bottom for v in self.rule_violations)
+                if resting and wt > wb + 0.001 and not seen:
+                    self.rule_violations.append({"rule": "no_larger_on_smaller", "top": top, "bottom": bottom,
+                                                 "step": self.step_count})
 
     def tip_position(self, arm: str | Arm | None = None) -> np.ndarray:
         return self.data.site_xpos[self._arm(arm).site].copy()
@@ -600,11 +626,14 @@ class TabletopSim:
         except SkillError:
             steps.close()
             raise
-        if self._jobs:
-            job = self._add_job(arm, skill, (), steps)
-            self.advance(until=job)
-            return job.outcome()
-        return self._drive(steps)
+        try:
+            if self._jobs:
+                job = self._add_job(arm, skill, (), steps)
+                self.advance(until=job)
+                return job.outcome()
+            return self._drive(steps)
+        finally:
+            self._check_rules()
 
     @staticmethod
     def _settle_steps(steps: int) -> Steps:
@@ -682,6 +711,7 @@ class TabletopSim:
                 job.done, job.end_step = True, self.step_count
                 self._jobs.remove(job)
                 finished.append(job)
+                self._check_rules()
             if self._jobs:  # every job still running set its controls this tick and needs the step
                 self._physics_step()
                 stepped += 1
