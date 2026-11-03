@@ -23,9 +23,13 @@ robomcp/
 │                                   #   grasp slip (friction / mass / speed), kitting failure rates, a box behind / a cup over an item
 ├── tests/
 │   ├── test_architectures.py       # code, dsh, hierarchical and world_model driven by a scripted model
+│   ├── test_cell_tasks.py          # relay / relay_slip / tower / two_orders / contested: scripted solutions per seed,
+│                                   #   one arm alone fails, layouts by reach region
 │   ├── test_clutter.py             # a cup hides an item until lifted; a box behind an item must be moved first
 │   ├── test_hard_tasks.py          # weights / rake / drawer / hanoi / deep bin / restock cells: scripted policies per
 │                                   #   seed succeed, naive ones fail; place_on at level 4
+│   ├── test_coordination.py        # central / central_critique / dialog / dag driven by scripted models on the relay
+│                                   #   cell: success, recovery from a slid cube, lens checks, dag overlap vs a chain
 │   ├── test_kitting.py             # cluttered layouts, orders checked from truth, infeasible needs a report
 │   ├── test_multi_arm.py           # two-arm cell: per-arm IK reach, scheduler (simultaneous, deterministic,
 │                                   #   arm_busy), handover through the lens, arm-arm contacts
@@ -38,13 +42,16 @@ robomcp/
 │   └── test_sim.py                 # grasp signal, failure codes, stall detection, IK budget, contacts
 └── src/robomcp/
     ├── sim.py                      # TabletopSim: scenes (tabletop | kitting | clutter | cell | cell_weights |
-    │                               #   cell_rake | cell_drawer | cell_hanoi | cell_bin | cell_restock), arms as objects (Arm: prefix, base pose, qpos/ctrl
+    │                               #   cell_rake | cell_drawer | cell_hanoi | cell_bin | cell_restock | cell_tower |
+    │                               #   cell_orders | cell_contested), arms as objects (Arm: prefix, base pose, qpos/ctrl
     │                               #   addresses), mink IK in the arm's frame, skills as step generators (pick/place,
     │                               #   place_on, weigh, grip_handle / pull / release, rake) + lockstep scheduler (start /
     │                               #   advance, Job), trays and drawers found by geom name, stall detection, contact
     │                               #   monitor (arm-arm too), pose track, look pose, rendering, live frames, real-time
-    │                               #   pacing, failure injection (legacy slip)
-    ├── layouts.py                  # seeded layouts for the cell_* scenes (pure functions of a Random)
+    │                               #   pacing, failure injection (legacy slip; setup slide_back: a staged item slides out
+    │                               #   of the partner's reach)
+    ├── layouts.py                  # seeded layouts for the cell* scenes (pure functions of a Random); reach regions
+    │                               #   (private, in_lens), relay staging spots, handover spots
     ├── perception.py               # Perception seam: oracle | seg-depth | colour-depth (top RGB-D camera)
     ├── server.py                   # MCP server (MCPServer, stdio): 16 async tools; Clock: lockstep clock for several
     │                               #   arms (agent groups, rounds, ticks); writes the episode log (start / end step)
@@ -59,7 +66,9 @@ robomcp/
     │                               #   cell_rake.xml (cube out of reach, rake on a rack), cell_drawer.xml (spring
     │                               #   drawer with a cube inside, tote in B's region), cell_hanoi.xml (34 / 28 / 22 mm
     │                               #   blocks, pegs marked on the table), cell_bin.xml (three cubes in a deep channel),
-    │                               #   cell_restock.xml (drawer, cup over an item, look-alike weights, soap, two totes)
+    │                               #   cell_restock.xml (drawer, cup over an item, look-alike weights, soap, two totes),
+    │                               #   cell_tower.xml (two cubes per side, a build mark in the lens), cell_orders.xml
+    │                               #   (tote_a / tote_b, cubes, can, soap, cup), cell_contested.xml (9 cm tray in the lens)
     └── agent/
         ├── llm.py                  # OpenAI-compatible client (DeepSeek / Gemini), token + cache accounting
         ├── harness.py              # Harness: executor loop, planner and verifier sub-agents, traces; config axes
@@ -69,8 +78,13 @@ robomcp/
         │                           #   code (the model writes a program over the skills), dsh (DeepSeek Harness loop:
         │                           #   goal rounds, todo, fresh-context delegate, compaction), world_model (parsed
         │                           #   order, belief over unseen items, checked macros; code or LLM policy)
+        ├── coordination.py         # two arms: central (one LLM, parallel calls → run_parallel), central_critique
+        │                           #   (planner + a critic per arm over state-action history), dialog (an LLM per arm,
+        │                           #   message board), dag (dependency graph dispatched in waves); code reach / lens checks
         ├── tasks.py                # eval tasks with scene-based success checks; each names its scene and
         │                           #   scenario (items pre-placed in the tote, a co-worker who unpacks one)
+        ├── tasks_cell.py           # two-arm collaboration tasks (relay, relay_slip, tower, two_orders, contested),
+        │                           #   registered into tasks.TASKS
         ├── replay.py               # re-run an episode log on a fresh sim (several arms: one task per agent group
         │                           #   through the clock), compare each step and its start / end step, write viewer
         ├── replay.html             # static replay viewer (frames + timeline + per-step check)
@@ -198,12 +212,12 @@ API key: `DEEPSEEK_API_KEY` or `GEMINI_API_KEY` in `.env` (gitignored); on macOS
   model is done. `HarnessResult.sim_seconds` (eval rows, platform metric `sim_seconds`): the clock when the last call
   returned — makespan; thinking costs no sim time.
 - Agent config (platform agent versions, `Harness(config=…)`): `mode` picks a preset (`bare` | `verify` | `plan` |
-  `closed_loop` | `hierarchical` | `orchestrator` | `code` | `dsh` | `world_model` | `world_model_llm`; all but the first
-  three set `harness`), and any axis overrides it: `policy` (`code` | `llm`, world_model only), `planning` (`none` | `upfront`), `verification` (`none` | `end`), `reobserve` (bool: read the
+  `closed_loop` | `hierarchical` | `orchestrator` | `code` | `dsh` | `world_model` | `world_model_llm` | two arms:
+  `central` | `central_critique` | `dialog` | `dag`; all but the first three set `harness`), and any axis overrides it: `policy` (`code` | `llm`, world_model only), `planning` (`none` | `upfront`), `verification` (`none` | `end`), `reobserve` (bool: read the
   scene again before accepting "done"), `recovery` (`free` | `guided`: hint per failure code). See `harness.AXES`.
   `executor_model` (a model name) runs the executor loop on a second model; planner, verifier and reflector stay on
   the main one.
-- Env read by the server: `ROBOMCP_SCENE` (`tabletop` | `kitting` | `clutter` | `cell`: two arms), `ROBOMCP_PERCEPTION` (`oracle` | `seg-depth` |
+- Env read by the server: `ROBOMCP_SCENE` (`tabletop` | `kitting` | `clutter` | `cell` and `cell_*`: two arms), `ROBOMCP_PERCEPTION` (`oracle` | `seg-depth` |
   `colour-depth`), `ROBOMCP_DEPTH_NOISE_M`, `ROBOMCP_EXTRINSIC` (`dx,dy,dz,yaw_deg`), `ROBOMCP_LIVE_DIR` (write live
   frames + real-time pacing), `ROBOMCP_SLIP` (failure probability), `ROBOMCP_SLIP_MODE` (`immediate` | `delayed`).
   With a camera, `get_scene` first moves the arm to its look pose; hidden objects are absent from observations.
@@ -260,6 +274,14 @@ API key: `DEEPSEEK_API_KEY` or `GEMINI_API_KEY` in `.env` (gitignored); on macOS
   blocks are released with 8 mm to spare. Task rules the physics does not enforce go in `setup["rules"]`
   (`no_larger_on_smaller`): the sim records `rule_violations` in truth after every skill and observation, so checks
   that only see the final state still catch a rule broken on the way.
+- Coordination harnesses (`agent/coordination.py`) run as one agent group: the harness is the controller, two arms'
+  actions in one wave go out as one `run_parallel`. Reach (ring 0.12–0.35 m, ±102°), the lens (both reach) and an
+  arm's zone (parked when its tip is above 0.15 m) are computed in code; the lens is one arm's at a time (an arm may
+  enter while the other leaves only 10 cm or more from its tip). They name `place_on` / `place_in_tray(tray=)` as tool
+  calls; those become MCP tools on feat/mcp-skills. Two arms carrying across their fronts at once collide (90 N
+  measured in two_orders); neither the lens check nor the dag dispatcher catches that yet.
+- `reset_scene(seed)` on the server does not yet apply `layouts.scene_layout` for cell scenes (it falls back to the
+  single-arm scatter); harness tests on the cell run with `seed=None` (the XML positions).
 - MCP SDK v2 exposes tool schemas as `input_schema` (not `inputSchema`).
 - `reset(seed)` seeds the failure-injection RNG; same seed + same actions reproduce the same failures (seed 1 slips on the first placement — used for demos).
 - When changing harness prompts or tools, rerun the eval in both the ideal and the delayed-failure setting and report the numbers as they are.
