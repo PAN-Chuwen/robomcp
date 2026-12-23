@@ -65,7 +65,7 @@ eval platform (queue, workers, statistics, 3D replay) that measures which harnes
   - A task × harness grid.
   - Episode replay in 3D, with "agent belief vs truth" ghosts.
   - A race page: four harnesses on the same task and seed, played on one clock.
-- **Probes** (`scripts/probe_*.py`): every environment decision started from a measurement, for example grasp tolerance, IK residual, camera error, slip versus friction, mass and speed, and natural failure rates. The findings are written up in `docs/engineering-notes.md`.
+- **Probes** (`scripts/probe_*.py`): every environment decision started from a measurement, for example grasp tolerance, IK residual, camera error, slip versus friction, mass and speed, and natural failure rates.
 
 ## Results
 
@@ -181,8 +181,7 @@ uv run robomcp-agent replay out/traces/<run>.jsonl      # step-by-step reproduci
 uv run pytest && make test && (cd packages/web && npm test)
 ```
 
-`docs/demo.md` is a five-minute walkthrough of the web app. `docs/roadmap.md` explains the direction behind it,
-and `docs/engineering-notes.md` records the decisions and the measurements behind them.
+`docs/demo.md` is a five-minute walkthrough of the web app, and `docs/roadmap.md` explains the direction behind it.
 
 ## Credits
 

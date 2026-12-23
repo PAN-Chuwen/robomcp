@@ -93,5 +93,4 @@ Each lands in a phase above or becomes its own probe.
 3. Causal slip next to random slip.
 4. Phase C probes (drag, fold grasp, edge pinch) → grasp choice → cloth tasks with continuous metrics.
 
-Each step: probe → row in the table above → environment change → tasks → eval with numbers →
-`engineering-notes.md` entry.
+Each step: probe → row in the table above → environment change → tasks → eval with numbers.
